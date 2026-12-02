@@ -1,6 +1,8 @@
 # Token Radar — best-token-radar-20261204
 
-[![make.fun](https://make.fun/badge.svg)](https://make.fun/competitions/token-radar-01)
+[![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/KanekiCraynet/best-token-radar-20261204/rank.svg)](https://make.fun/bounty/token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/KanekiCraynet/best-token-radar-20261204/reward.svg)](https://make.fun/bounty/token-radar-01)
 
 Entry for the make.fun bounty **[Build the best token launch radar](https://make.fun/competitions/token-radar-01)** (`token-radar-01`).
 
@@ -73,3 +75,7 @@ dossier.json             built by buildDossier from the output above
 
 Implied value is this entry's own claim, not a prediction of whether or when
 a token is issued, and not financial advice.
+
+---
+
+<sub>Entered on [make.fun](https://make.fun/?ref=gabt7mpf&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>
