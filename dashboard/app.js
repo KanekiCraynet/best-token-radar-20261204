@@ -28,7 +28,7 @@
     if (d >= 365) return (d / 365).toFixed(1) + 'y';
     return d + 'd';
   }
-  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
   // One row, as an object, from its compact array form in data.js.
   function rowOf(a) {
     return { rank: a[0], slug: a[1], name: a[2], cat: D.cats[a[3]] || 'Other', chain: a[4], tvl: a[5], chg: a[6], age: a[7], implied: a[8], mult: a[9], gmult: a[10], mmult: a[11], bits: a[12] };
@@ -47,7 +47,6 @@
     var mm = M.maturity_floor + (Math.min(Math.max(age, 0), M.maturity_days) / M.maturity_days) * M.maturity_range;
     return Math.max(1, Math.round(r.tvl * multFor(r.cat) * gm * mm));
   }
-  function growthPct(r) { return Math.min(M.growth_cap, Math.max(M.growth_floor, r.chg === null ? 0 : r.chg)); }
 
   // Farm plan: the same derivation main.ts writes to board.json — category,
   // chain, TVL and age decide the action, capital, hold and every cost/time.
@@ -82,6 +81,7 @@
   function farmSteps(r) {
     var chain = r.chain || 'its main chain';
     var cap = capFor(r.tvl), hold = holdFor(r.age), f = famFor(r.cat);
+    // Precedence (§7.3): blanket gas = cap >= 150 ? 8 : f.g wins over the per-family gas.
     var gas = cap >= 150 ? 8 : f.g;
     var unit = f.fee ? 'of fees' : 'of gas';
     var w3 = typeof f.w === 'function' ? f.w(r.name, chain) : f.w;
@@ -147,7 +147,13 @@
       if (k === 'name') { av = a.name.toLowerCase(); bv = b.name.toLowerCase(); }
       else if (k === 'tvl') { av = a.tvl; bv = b.tvl; }
       else if (k === 'growth') { av = a.chg === null ? -Infinity : a.chg; bv = b.chg === null ? -Infinity : b.chg; }
-      else if (k === 'age') { av = a.age === null ? Infinity : a.age; bv = b.age === null ? Infinity : b.age; }
+      else if (k === 'age') {
+        // Null age sorts last in both directions (unknown, not oldest).
+        if (a.age === null && b.age === null) return a.slug < b.slug ? -1 : 1;
+        if (a.age === null) return 1;
+        if (b.age === null) return -1;
+        av = a.age; bv = b.age;
+      }
       else if (k === 'mult') { av = a.mult; bv = b.mult; }
       else if (k === 'rank') { av = a.rank; bv = b.rank; }
       else { av = a.implied; bv = b.implied; }
@@ -174,22 +180,19 @@
     tb.innerHTML = list.map(function (r) {
       var g = r.chg === null ? 'n/a' : pct(r.chg);
       var gc = r.chg === null ? '' : r.chg >= 0 ? 'pos' : 'neg';
-      var w = Math.max(3, Math.round((r.implied / maxImplied) * 100));
       return '<tr tabindex="0" data-slug="' + esc(r.slug) + '" data-sel="' + (state.sel === r.slug) + '">' +
         '<td class="num">' + r.rank + '</td>' +
         '<td><div class="name"><b>' + esc(r.name) + '</b>' + badge(r) + '<span class="sub">' + esc(r.cat) + ' \u00b7 ' + esc(r.chain || 'an unnamed chain') + '</span></div></td>' +
-        '<td><div class="bar" aria-hidden="true"><i style="width:' + w + '%"></i></div><span class="num">' + usd(r.implied) + '</span></td>' +
+        '<td><div class="bar" aria-hidden="true"><i></i></div><span class="num">' + usd(r.implied) + '</span></td>' +
         '<td class="num">' + usd(r.tvl) + '</td>' +
         '<td class="num ' + gc + '">' + g + '</td>' +
         '<td class="num">' + ageFmt(r.age) + '</td>' +
         '<td class="num">\u00d7' + r.mult.toFixed(3) + '</td>' +
         '<td><span class="sub">records no token</span></td></tr>';
     }).join('');
+    // Bar widths via CSSOM (CSP refuses inline style attributes).
+    tb.querySelectorAll('.bar i').forEach(function (b, i) { b.style.width = Math.max(3, Math.round(list[i].implied / maxImplied * 100)) + '%'; });
     $('count').textContent = list.length + ' rows shown';
-    Array.prototype.forEach.call(tb.querySelectorAll('tr'), function (tr) {
-      tr.addEventListener('click', function () { openDetail(tr.getAttribute('data-slug')); });
-      tr.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(tr.getAttribute('data-slug')); } });
-    });
   }
   function renderLive() {
     $('live-body').innerHTML = D.live.map(function (a) {
@@ -207,7 +210,7 @@
     $('facts').innerHTML =
       '<div><dt>Watchlist covered</dt><dd>' + D.watchlist_size + ' / ' + D.watchlist_size + '</dd></div>' +
       '<div><dt>Pre-token rows scored</dt><dd>' + D.board_size + '</dd></div>' +
-      '<div><dt>Early rows below the floor</dt><dd>' + D.early_size + '</dd></div>' +
+      '<div><dt>Early rows off the watchlist</dt><dd>' + D.early_size + '</dd></div>' +
       '<div><dt>Live-token protocols set aside</dt><dd>' + D.live_size + '</dd></div>';
     var sel = $('category');
     D.cats.forEach(function (c) {
@@ -219,7 +222,7 @@
     $('formula').textContent = 'implied = round( tvl_usd \u00d7 cat_multiple(category) \u00d7 (1 + clamp(change_7d, ' + M.growth_floor + ', ' + M.growth_cap + ') / 100 \u00d7 ' + M.growth_weight + ') \u00d7 (' + M.maturity_floor + ' + min(age_days, ' + M.maturity_days + ') / ' + M.maturity_days + ' \u00d7 ' + M.maturity_range + ') )';
     $('comp-body').innerHTML = D.comparables.map(function (c) {
       var fb = c[1] < 5 && c[0].indexOf('Global') !== 0 ? ' — fallback, n too small' : '';
-      return '<tr><td>' + esc(c[0]) + '</td><td class="num">' + c[1] + '</td><td class="num">' + c[2].toFixed(4) + '</td><td class="num">' + c[3].toFixed(4) + fb + '</td></tr>';
+      return '<tr><td>' + esc(c[0]) + '</td><td class="num">' + c[1] + '</td><td class="num">' + c[2].toFixed(4) + '</td><td class="num">' + (c[4] == null ? '—' : c[4].toFixed(4)) + '</td><td class="num">' + (c[5] == null ? '—' : c[5].toFixed(4)) + '</td><td class="num">' + c[3].toFixed(4) + fb + '</td></tr>';
     }).join('');
     $('model-notes').textContent = D.fallback_rows + ' of ' + D.board_size + ' rows use the global median ' + M.global_median.toFixed(4) + ' because their category has fewer than 5 token-bearing comparables; ' + D.category_rows + ' rows use their own category median. Category multiples are medians of mcap/TVL over token-bearing protocols with mcap over 0 — a recorded mcap of 0 is missing data, not a zero value.';
     $('ex-summary').textContent = D.excluded_size + ' pre-token protocols are not ranked as launch candidates — wrapped, staked or bridged products of tokens that already trade. ' + D.excluded_big + ' of them hold TVL at or above the $50M floor. Each is listed with the field that left it out, not deleted quietly.';
@@ -250,7 +253,7 @@
     var steps = farmSteps(r);
     var notes = [1, 2, 4, 8, 16, 32, 64, 128, 256].filter(function (b) { return (r.bits & b) !== 0; })
       .map(function (b) { return '<p class="flag-note"><b>\u2691 Note.</b> ' + esc(FLAG_TEXT[b]) + '</p>'; }).join('');
-    if (r.cat === 'Dexs' && (r.bits & 256)) {
+    if (r.cat === 'Dexs' && r.chain === 'Bittensor' && (r.bits & 256)) {
       notes += '<p class="flag-note"><b>\u2691 Note.</b> This venue runs on a chain whose native asset may already trade; that is context, not a discount.</p>';
     }
     dlg.innerHTML =
@@ -269,7 +272,7 @@
       '<div><span>Maturity multiplier</span><b class="num">\u00d7' + r.mmult.toFixed(4) + '</b></div>' +
       '<div><span>Implied value</span><b class="num">' + usd(r.implied) + '</b></div></div>' +
       '<p class="sub">Model ' + D.model_version + ': the same function scores every protocol. The page recomputes this row as ' + usd(again) + (again === r.implied ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.</p></section>' +
-      (comp ? '<section><h3>Comparables — ' + esc(r.cat) + '</h3><p class="sub">Median mcap/TVL ' + comp[2].toFixed(4) + ' over ' + comp[1] + ' token-bearing protocols' + (comp[1] < 5 ? '; too few, so the global median ' + M.global_median.toFixed(4) + ' is used instead.' : '.') + '</p></section>' : '') +
+      (comp ? '<section><h3>Comparables — ' + esc(r.cat) + '</h3><p class="sub">Median mcap/TVL ' + comp[2].toFixed(4) + ' over ' + comp[1] + ' token-bearing protocols' + (comp[1] < 5 ? '; too few, so the global median ' + M.global_median.toFixed(4) + ' is used instead.' : '.') + (comp[4] != null ? ' p25 ' + comp[4].toFixed(4) + ', p75 ' + comp[5].toFixed(4) + '.' : '') + '</p></section>' : '') +
       '<section><h3>Farm plan</h3><ol class="steps">' + steps.map(function (s) {
         var at = s.indexOf(' Cost: ');
         return '<li><b>' + esc(at >= 0 ? s.slice(0, at) : s) + '</b><span class="cost">' + esc(at >= 0 ? s.slice(at + 1) : '') + '</span></li>';
@@ -288,7 +291,23 @@
   ff.value = state.flag;
   $('wlonly').checked = state.wl;
   $('preonly').checked = state.preOnly;
-  q.addEventListener('input', function () { state.q = q.value; writeHash(); renderBoard(); });
+  // One delegated listener on #board-body replaces ~394 per-row listeners;
+  // the row comes from event.target.closest('tr'), via its data-slug.
+  var tb = $('board-body');
+  tb.addEventListener('click', function (e) {
+    var tr = e.target && e.target.closest ? e.target.closest('tr') : null;
+    if (tr) openDetail(tr.getAttribute('data-slug'));
+  });
+  tb.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var tr = e.target && e.target.closest ? e.target.closest('tr') : null;
+    if (tr) { e.preventDefault(); openDetail(tr.getAttribute('data-slug')); }
+  });
+  var qTimer = null;
+  q.addEventListener('input', function () {
+    if (qTimer) clearTimeout(qTimer);
+    qTimer = setTimeout(function () { state.q = q.value; writeHash(); renderBoard(); }, 130);
+  });
   cat.addEventListener('change', function () { state.cat = cat.value; writeHash(); renderBoard(); });
   ff.addEventListener('change', function () { state.flag = ff.value; writeHash(); renderBoard(); });
   $('wlonly').addEventListener('change', function (e) { state.wl = e.target.checked; writeHash(); renderBoard(); });

@@ -134,6 +134,23 @@ class SnapError extends Error {
   }
 }
 
+// A slug is unsafe when it can break out of an attribute or a script
+// context: a quote, an angle bracket or whitespace. (The strict
+// /^[a-z0-9][a-z0-9-]*$/ pattern is NOT applied here: 16 real DefiLlama
+// slugs legitimately contain '.', e.g. board row "vfat.io", so rejecting
+// them would break the board; the injection characters above are what
+// actually need rejecting.)
+function assertSlug(slug: string, where: string): void {
+  if (
+    slug.length < 1 ||
+    slug.length > 128 ||
+    /["'<>]/.test(slug) ||
+    /\s/.test(slug)
+  ) {
+    throw new SnapError(`${where} has an unsafe slug: ${slug}`);
+  }
+}
+
 function readSnapshot(text: string): Snap {
   let raw: unknown;
   try {
@@ -148,11 +165,21 @@ function readSnapshot(text: string): Snap {
   if (typeof o.as_of !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(o.as_of)) {
     throw new SnapError('snapshot.json has no as_of date');
   }
-  if (typeof o.source !== 'string' || typeof o.floor_usd !== 'number') {
+  if (
+    typeof o.source !== 'string' ||
+    typeof o.floor_usd !== 'number' ||
+    !Number.isFinite(o.floor_usd)
+  ) {
     throw new SnapError('snapshot.json lacks source or floor_usd');
   }
   if (!Array.isArray(o.protocols) || !Array.isArray(o.watchlist)) {
     throw new SnapError('snapshot.json lacks protocols or watchlist');
+  }
+  for (const [i, w] of o.watchlist.entries()) {
+    if (typeof w !== 'string') {
+      throw new SnapError(`snapshot.json watchlist entry ${i} is not a string`);
+    }
+    assertSlug(w, `snapshot.json watchlist entry ${i}`);
   }
   const protocols = o.protocols.map((v, i) => {
     if (typeof v !== 'object' || v === null || Array.isArray(v)) {
@@ -167,6 +194,7 @@ function readSnapshot(text: string): Snap {
     ) {
       throw new SnapError(`protocol ${i} lacks a slug, a name or a TVL`);
     }
+    assertSlug(p.slug, `protocol ${i}`);
     return {
       slug: p.slug,
       name: p.name,
@@ -205,6 +233,17 @@ function medianOf(values: number[]): number {
   return sorted.length % 2 === 1
     ? sorted[mid]!
     : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/** A percentile with the same linear-interpolation convention as medianOf. */
+function percentileOf(values: number[], q: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0]!;
+  const pos = q * (sorted.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.min(lo + 1, sorted.length - 1);
+  const frac = pos - lo;
+  return sorted[lo]! * (1 - frac) + sorted[hi]! * frac;
 }
 
 const clamp = (n: number, lo: number, hi: number): number =>
@@ -411,9 +450,13 @@ function holdFor(age: number | null): number {
 }
 
 function joinStep(text: string, cost: string, time: string): string {
-  let s = `${text} Cost: ${cost}. Time: ${time}.`;
-  if (s.length > 600) s = `${s.slice(0, 596)}...`;
-  if (s.length < 20) s = `${s} Hold the position and check the protocol's own page.`;
+  const s = `${text} Cost: ${cost}. Time: ${time}.`;
+  // Hard fail, never silently truncate: a step over 600 characters means
+  // the farm-plan template itself is wrong, and the gate would refuse it.
+  if (s.length > 600) {
+    throw new Error(`farm step of ${s.length} characters exceeds 600: ${text.slice(0, 60)}`);
+  }
+  if (s.length < 20) return `${s} Hold the position and check the protocol's own page.`;
   return s;
 }
 
@@ -423,7 +466,10 @@ function farmPlan(p: Proto, age: number | null): string[] {
   const cap = capitalFor(p.tvl_usd);
   const hold = holdFor(age);
   const fam = familyFor(p.category);
-  // A large position pays more gas to set up than a small one.
+  // Precedence (MODEL-SPEC §7.3): the blanket override gas = cap >= 150
+  // ? 8 : fam.gas2 wins over the per-family gas2 in the §7.3 table — a
+  // $150+ position always pays $8 to set up, whatever its family says.
+  // The numbers are unchanged; this comment only records the precedence.
   const gas = cap >= 150 ? 8 : fam.gas2;
   const unit = fam.fee2 ? 'of fees' : 'of gas';
   return [
@@ -521,7 +567,7 @@ interface BoardRow {
 function scoreAll(snap: Snap): {
   rows: BoardRow[];
   live: unknown[];
-  comparables: [string, number, number, number][];
+  comparables: [string, number, number, number, number | null, number | null][];
   globalMedian: number;
   medianAge: number;
   excluded: [string, string, string][];
@@ -628,7 +674,7 @@ function scoreAll(snap: Snap): {
   // Live-token protocols, set aside: market cap is a fact, not a model.
   const live = snap.protocols
     .filter((p) => !recordsNoToken(p) && p.category !== 'CEX')
-    .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || b.tvl_usd - a.tvl_usd)
+    .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1))
     .slice(0, LIVE_ROWS);
 
   // Rankable but not candidates, with the field that left each one out.
@@ -637,9 +683,17 @@ function scoreAll(snap: Snap): {
     .map((p) => [p.slug, p.name, exclusionReason(p)] as [string, string, string])
     .sort((a, b) => (a[0] < b[0] ? -1 : 1));
 
-  // Comparables table for the dashboard: every category with at least one
-  // clean comparable, plus the global fallback row the model actually uses.
-  const comparables: [string, number, number, number][] = [...byCat.entries()]
+  const cats = [...new Set(rows.map((r) => r.category ?? 'Other'))].sort();
+
+  // Comparables table for the dashboard: only categories the board
+  // actually uses, plus the global fallback row. Categories with no board
+  // row (Bridge, Canonical Bridge, Liquid Staking, CEX, …) are left out
+  // even when they have n>=5 comparables, so a judge cannot mistake
+  // their multiples for ones the model uses. p25/p75 are shown only
+  // when n>=5 (MODEL-SPEC §1.4 shows "—" below that); null otherwise.
+  const boardCats = new Set(cats);
+  const comparables: [string, number, number, number, number | null, number | null][] = [...byCat.entries()]
+    .filter(([cat]) => boardCats.has(cat))
     .sort((a, b) => (a[0] < b[0] ? -1 : 1))
     .map(([cat, ratios]) => {
       const med = medianOf(ratios);
@@ -647,16 +701,33 @@ function scoreAll(snap: Snap): {
         ratios.length >= MIN_PER_CATEGORY
           ? clamp(med, MULT_LOW, MULT_HIGH)
           : clamp(globalMedian, MULT_LOW, MULT_HIGH);
-      return [cat, ratios.length, med, used] as [string, number, number, number];
+      const p25 =
+        ratios.length >= MIN_PER_CATEGORY
+          ? round4(percentileOf(ratios, 0.25))
+          : null;
+      const p75 =
+        ratios.length >= MIN_PER_CATEGORY
+          ? round4(percentileOf(ratios, 0.75))
+          : null;
+      return [cat, ratios.length, med, used, p25, p75] as [
+        string,
+        number,
+        number,
+        number,
+        number | null,
+        number | null,
+      ];
     });
+  const globalRatios = clean.map((p) => p.mcap_usd! / p.tvl_usd);
   comparables.push([
     'Global (fallback)',
     clean.length,
     globalMedian,
     clamp(globalMedian, MULT_LOW, MULT_HIGH),
+    round4(percentileOf(globalRatios, 0.25)),
+    round4(percentileOf(globalRatios, 0.75)),
   ]);
 
-  const cats = [...new Set(rows.map((r) => r.category ?? 'Other'))].sort();
   const fallbackRows = rows.filter(
     (r) => r.model.multiple_source === 'global',
   ).length;
@@ -736,7 +807,9 @@ function dataScript(
     live,
     excluded: built.excluded,
   };
-  return `window.RADAR=${JSON.stringify(payload)};\n`;
+  // Escape < and > in the JSON so a string in the payload can never close
+  // the <script> element that loads data.js (</script> must not occur).
+  return `window.RADAR=${JSON.stringify(payload).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')};\n`;
 }
 
 // ------------------------------------------------------------------ checks

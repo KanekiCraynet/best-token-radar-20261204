@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <title>Token Radar — pre-token protocols ranked by implied value</title>
 <link rel="stylesheet" href="app.css">
 </head>
@@ -16,7 +17,7 @@
 <section class="lede">
   <div>
     <h1 id="lede-h1">40 watchlist protocols, ranked by implied value</h1>
-    <p>The watchlist is the floor: every protocol with at least $50M of TVL and no token on record. The early radar adds the pre-token protocols below that floor that are genuine launch candidates. Implied value is a model, not a promise.</p>
+    <p>The watchlist is the floor: every protocol with at least $50M of TVL and no token on record. The early radar adds the eligible pre-token protocols the watchlist leaves out, above or below the floor. Implied value is a model, not a promise.</p>
   </div>
   <dl class="facts" id="facts"></dl>
 </section>
@@ -59,7 +60,7 @@
     <p class="sub">Every row is scored by one function of the snapshot figures. No protocol name is special-cased.</p>
     <p class="formula" id="formula"></p>
     <table class="mini" id="comp-table"><caption>Category comparables — median mcap/TVL of token-bearing protocols, computed at runtime from the snapshot.</caption>
-      <thead><tr><th scope="col">Category</th><th scope="col">n</th><th scope="col">Median mcap/TVL</th><th scope="col">Multiple used</th></tr></thead>
+      <thead><tr><th scope="col">Category</th><th scope="col">n</th><th scope="col">Median mcap/TVL</th><th scope="col">p25</th><th scope="col">p75</th><th scope="col">Multiple used</th></tr></thead>
       <tbody id="comp-body"></tbody>
     </table>
     <p class="sub" id="model-notes"></p>
