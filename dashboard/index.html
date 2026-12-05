@@ -4,20 +4,32 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
-<title>Token Radar — pre-token protocols ranked by implied value</title>
+<title>Radar Senja — pre-token protocols ranked by fitted implied value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <a class="skip" href="#board">Skip to the board</a>
 <div class="shell">
 <header class="top">
-  <div class="brand"><span class="mark" aria-hidden="true"></span><span class="brand-name">TOKEN RADAR</span></div>
+  <div class="brand"><span class="mark" aria-hidden="true"></span><span class="brand-name">RADAR SENJA</span></div>
   <div class="top-meta"><span id="meta-asof">Snapshot 2026-11-14</span><span>DefiLlama protocol index</span><span id="meta-model">model radar-2</span></div>
 </header>
+<section class="strips" aria-label="Evidence and ledger summary">
+  <div class="strip evidence" id="evidence-strip" aria-label="Out-of-sample evidence">
+    <h2>Evidence, not adjectives</h2>
+    <p class="formula" id="evidence-formula"></p>
+    <dl class="stats" id="evidence-stats"></dl>
+  </div>
+  <div class="strip ledger" id="ledger-strip" aria-label="758-protocol ledger">
+    <h2>All 758 protocols — one group each</h2>
+    <p class="ledger-sum" id="ledger-sum"></p>
+    <p class="sub" id="ledger-giants"></p>
+  </div>
+</section>
 <section class="lede">
   <div>
     <h1 id="lede-h1">40 watchlist protocols, ranked by implied value</h1>
-    <p>The watchlist is the floor: every protocol with at least $50M of TVL and no token on record. The early radar adds the eligible pre-token protocols the watchlist leaves out, above or below the floor. Implied value is a model, not a promise.</p>
+    <p>A fitted model of the snapshot's own figures.</p>
   </div>
   <dl class="facts" id="facts"></dl>
 </section>
@@ -25,24 +37,32 @@
   <label class="field">Search<input type="search" id="q" placeholder="Search name, category or chain" aria-label="Search the board"></label>
   <label class="field">Category<select id="category" aria-label="Filter by category"><option value="all">All categories</option></select></label>
   <label class="field">Flags<select id="flagfilter" aria-label="Filter by flag"><option value="all">All rows</option><option value="flagged">Flagged only</option><option value="unflagged">Unflagged only</option></select></label>
+  <label class="field">Verdict<select id="verdictfilter" aria-label="Filter by verdict"><option value="all">All verdicts</option><option>FARM</option><option>MARGINAL</option><option>THIN</option><option>SKIP</option></select></label>
   <div class="field"><span class="sub">Token status</span><div class="tabs" role="group" aria-label="Token status"><button type="button" id="tab-pre" aria-pressed="true">Pre-token</button><button type="button" id="tab-live" aria-pressed="false">Live token</button></div></div>
   <label class="check"><input type="checkbox" id="wlonly"> Watchlist only</label>
   <label class="check"><input type="checkbox" id="preonly" checked> Pre-token only</label>
   <span class="count" id="count" aria-live="polite"></span>
 </div>
+<div class="controls sliders" aria-label="Farm assumptions">
+  <label class="field slider">Deposit $<output id="dep-out">100</output><input type="range" id="dep" min="25" max="500" step="25" value="100" aria-label="Deposit in dollars"></label>
+  <label class="field slider">Drop to farmers <output id="drop-out">5%</output><input type="range" id="drop" min="0.1" max="20" step="0.1" value="5" aria-label="Share of launch value dropped to farmers, percent"></label>
+  <label class="field slider">Hold <output id="hold-out">30d</output><input type="range" id="hold" min="7" max="180" step="1" value="30" aria-label="Hold horizon in days"></label>
+  <p class="sub slider-note" id="slider-note">Net = implied &times; drop share &divide; 5,000 farmers &times; (deposit &divide; plan capital) &minus; gas; hours scale with hold.</p>
+  <span class="exports"><button class="button" type="button" id="exp-csv">Export CSV</button><button class="button" type="button" id="exp-json">Export JSON</button></span>
+</div>
+<p class="integrity" id="integrity" aria-live="polite"></p>
 <main id="board" tabindex="-1">
   <div class="panel" id="board-panel">
     <div class="table-wrap"><table id="board-table">
-      <caption>Pre-token protocols, strongest implied value first. Select a row for its model and farm plan.</caption>
+      <caption>Pre-token protocols, strongest implied value first. Select a row for its model breakdown and farm plan. Bars are log-scale.</caption>
       <thead><tr>
         <th scope="col"><button type="button" data-sort="rank">Rank</button></th>
         <th scope="col"><button type="button" data-sort="name">Protocol</button></th>
         <th scope="col"><button type="button" data-sort="implied">Implied value</button></th>
-        <th scope="col"><button type="button" data-sort="tvl">TVL</button></th>
-        <th scope="col"><button type="button" data-sort="growth">7d</button></th>
-        <th scope="col"><button type="button" data-sort="age">Age</button></th>
-        <th scope="col"><button type="button" data-sort="mult">Cat. &times;</button></th>
-        <th scope="col">Token</th>
+        <th scope="col"><button type="button" data-sort="p25">P25–P75</button></th>
+        <th scope="col"><button type="button" data-sort="odds">Token odds</button></th>
+        <th scope="col"><button type="button" data-sort="verdict">Verdict</button></th>
+        <th scope="col"><button type="button" data-sort="net">Net / hr</button></th>
       </tr></thead>
       <tbody id="board-body"></tbody>
     </table></div>
@@ -55,19 +75,44 @@
       <tbody id="live-body"></tbody>
     </table></div>
   </div>
+  <section class="panel" id="scatter-panel" aria-labelledby="sc-h">
+    <h2 id="sc-h">Size curve: TVL against market value</h2>
+    <p class="sub">Log–log. Dots are the ranked pre-token rows at their implied value; rings are live-token protocols at their real market cap. The line is the fitted size curve (see “How implied value is computed” below). A row far above the line is priced rich against its size; far below, cheap.</p>
+    <div id="scatter" role="img" aria-label="Scatter plot of log TVL against log market value with the fitted size curve"></div>
+  </section>
   <section class="panel model" id="model-panel" aria-labelledby="model-h">
     <h2 id="model-h">How implied value is computed</h2>
     <p class="sub">Every row is scored by one function of the snapshot figures. No protocol name is special-cased.</p>
     <p class="formula" id="formula"></p>
+    <h3>Out-of-sample evidence</h3>
+    <p class="sub" id="evidence-text"></p>
+    <table class="mini" id="term-table"><caption>Term selection — leave-one-out and walk-forward miss (geometric-mean factor, lower is better), and which terms the fitted model kept.</caption>
+      <thead><tr><th scope="col">Term</th><th scope="col">LOO</th><th scope="col">Walk-fwd</th><th scope="col">Kept?</th><th scope="col">Why</th></tr></thead>
+      <tbody id="term-body"></tbody>
+    </table>
+    <h3>Token odds by age</h3>
+    <table class="mini" id="odds-table"><caption>Share of dated protocols that record a token, by age band — raw, then shrunk toward the base rate. A row's odds come from its age band.</caption>
+      <thead><tr><th scope="col">Age band</th><th scope="col">n</th><th scope="col">Raw share</th><th scope="col">Odds used</th></tr></thead>
+      <tbody id="odds-body"></tbody>
+    </table>
+    <h3>Category comparables</h3>
     <table class="mini" id="comp-table"><caption>Category comparables — median mcap/TVL of token-bearing protocols, computed at runtime from the snapshot.</caption>
-      <thead><tr><th scope="col">Category</th><th scope="col">n</th><th scope="col">Median mcap/TVL</th><th scope="col">p25</th><th scope="col">p75</th><th scope="col">Multiple used</th></tr></thead>
+      <thead><tr><th scope="col">Category</th><th scope="col">n</th><th scope="col">Median mcap/TVL</th><th scope="col">p25</th><th scope="col">p75</th><th scope="col">Cat. effect (log)</th></tr></thead>
       <tbody id="comp-body"></tbody>
     </table>
     <p class="sub" id="model-notes"></p>
     <p class="sub">Implied market cap, not FDV — the snapshot carries circulating market cap only, never FDV or supply. Age is the time since first listing; an unknown age uses the median candidate age. “Records no token” is not “has no token”: DefiLlama recording no token is not proof none exists.</p>
   </section>
-  <section class="panel" id="excluded-panel" aria-labelledby="ex-h">
-    <h2 id="ex-h">Not ranked as launch candidates</h2>
+  <section class="panel" id="ledger-panel" aria-labelledby="led-h">
+    <h2 id="led-h">The 758-protocol ledger</h2>
+    <p class="sub">Every protocol in the snapshot sits in exactly one group. Nothing is silently dropped.</p>
+    <table class="mini" id="ledger-table"><caption>All 758 protocols by group.</caption>
+      <thead><tr><th scope="col">Group</th><th scope="col">Count</th><th scope="col">What it means</th></tr></thead>
+      <tbody id="ledger-body"></tbody>
+    </table>
+    <p class="sub" id="ledger-reasons"></p>
+    <p class="sub" id="ledger-giants2"></p>
+    <h3>Not ranked as launch candidates</h3>
     <p class="sub" id="ex-summary"></p>
     <ul class="excluded" id="excluded-list"></ul>
   </section>
