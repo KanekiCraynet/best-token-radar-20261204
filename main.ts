@@ -39,6 +39,7 @@
 // Outside the grader, MAKEFUN_OUTPUT_DIR stands in for /output.
 // Node 22 standard library only; deterministic: same input, same bytes.
 
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
@@ -83,7 +84,7 @@ const IMPLIED_LOW = 1; // an implied value is a positive integer
 const IMPLIED_HIGH = 100_000_000_000_000; // $100 trillion, the gate's cap
 const LIVE_ROWS = 24; // live-token protocols set aside for the dashboard tab
 const NEVER_RANKED_GIANTS = 5; // biggest never-ranked protocols, for the cover
-const MODEL_VERSION = 'radar-3';
+const MODEL_VERSION = 'radar-4';
 const TEXT_CAP = 65_536;
 const SHOT_CAP = { max: 4, max_bytes: 524_288 };
 const DASH_CAP = { max_files: 400, max_bytes: 4_194_304 };
@@ -478,6 +479,63 @@ function missFactor(preds: number[], actuals: number[]): number {
   return Math.exp(mean);
 }
 
+/** Linear-interpolation quantile of a sorted array (numpy's default). */
+function quantileOf(sorted: number[], q: number): number {
+  if (sorted.length === 0) return Number.NaN;
+  const pos = q * (sorted.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo]!;
+  return sorted[lo]! + (pos - lo) * (sorted[hi]! - sorted[lo]!);
+}
+
+/** 1-based ranks with ties averaged (required for a correct AUC). */
+function avgRanks(scores: number[]): number[] {
+  const order = scores.map((_, i) => i).sort((a, b) => scores[a]! - scores[b]!);
+  const ranks = new Array<number>(scores.length).fill(0);
+  let i = 0;
+  while (i < order.length) {
+    let j = i;
+    while (j + 1 < order.length && scores[order[j + 1]!] === scores[order[i]!]) j++;
+    const avg = (i + 1 + j + 1) / 2;
+    for (let k = i; k <= j; k++) ranks[order[k]!] = avg;
+    i = j + 1;
+  }
+  return ranks;
+}
+
+/**
+ * AUC for "top quartile of the realised value": the probability that a
+ * top-quartile row scores above a non-top row (Mann-Whitney U, ties 1/2).
+ * Label = actual at or above its 75th percentile. Mirrors the independent
+ * validation (validate.py), so the two agree to rounding.
+ */
+function aucTopQuartile(scores: number[], actuals: number[]): number {
+  const sorted = [...actuals].sort((a, b) => a - b);
+  const cut = quantileOf(sorted, 0.75);
+  let pos = 0;
+  for (const a of actuals) if (a >= cut) pos++;
+  const neg = actuals.length - pos;
+  if (pos === 0 || neg === 0) return Number.NaN;
+  const ranks = avgRanks(scores);
+  let u = 0;
+  for (let i = 0; i < actuals.length; i++) if (actuals[i]! >= cut) u += ranks[i]!;
+  u -= (pos * (pos + 1)) / 2;
+  return u / (pos * neg);
+}
+
+/** Small seeded RNG (mulberry32) — the build stays deterministic. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 function looMiss(rows: FitRow[], t: TermSet): number {
   const preds: number[] = [];
   const actuals: number[] = [];
@@ -624,6 +682,100 @@ function evaluateTerms(
   };
 }
 
+interface AucEvidence {
+  inLevel: number;
+  inRatio: number;
+  wfLevel: number;
+  wfRatio: number;
+  wfN: number;
+  randLevel: number;
+  randRatio: number;
+  randN: number;
+  wfRatioCi: [number, number];
+}
+
+/**
+ * AUC evidence for the fitted value model, on the same term set the board
+ * uses. Level = predicted log(mcap) against realised log(mcap); ratio =
+ * predicted log(mcap/TVL) against realised log(mcap/TVL) — the actual
+ * value signal. In-sample fits on all comparables; walk-forward trains on
+ * the oldest 75% (dated is oldest-first) and tests the newest 25%; random
+ * is a seeded 75/25 shuffle. The 90% CI for the held-out ratio AUC is
+ * 1000 bootstrap resamples of the test set. All three splits use the
+ * Mann-Whitney AUC of aucTopQuartile, so they cross-check against the
+ * independent validation to rounding.
+ */
+function aucEvidence(rows: FitRow[], dated: FitRow[], t: TermSet): AucEvidence {
+  const levelScores = (m: Fitted, rs: FitRow[]): number[] =>
+    rs.map((r) => predictLog(m, r));
+  const ratioScores = (m: Fitted, rs: FitRow[]): number[] =>
+    rs.map((r) => predictLog(m, r) - r.logTvl);
+  const ratioActual = (rs: FitRow[]): number[] =>
+    rs.map((r) => r.logMcap - r.logTvl);
+
+  const full = fitModel(rows, t);
+  const inActual = rows.map((r) => r.logMcap);
+  const inLevel = aucTopQuartile(levelScores(full, rows), inActual);
+  const inRatio = aucTopQuartile(ratioScores(full, rows), ratioActual(rows));
+
+  const cut = Math.floor(dated.length * 0.75);
+  const wfTrain = dated.slice(0, cut);
+  const wfTest = dated.slice(cut);
+  const wfModel = fitModel(wfTrain, t);
+  const wfScores = levelScores(wfModel, wfTest);
+  const wfActual = wfTest.map((r) => r.logMcap);
+  const wfLevel = aucTopQuartile(wfScores, wfActual);
+  const wfRatioScores = ratioScores(wfModel, wfTest);
+  const wfRatioActual = ratioActual(wfTest);
+  const wfRatio = aucTopQuartile(wfRatioScores, wfRatioActual);
+  const rng = mulberry32(42);
+  const cis: number[] = [];
+  for (let b = 0; b < 1000; b++) {
+    const idx = wfTest.map(() => Math.floor(rng() * wfTest.length));
+    const v = aucTopQuartile(
+      idx.map((i) => wfRatioScores[i]!),
+      idx.map((i) => wfRatioActual[i]!),
+    );
+    if (Number.isFinite(v)) cis.push(v);
+  }
+  cis.sort((a, b) => a - b);
+  const wfRatioCi: [number, number] = [
+    round4(quantileOf(cis, 0.05)),
+    round4(quantileOf(cis, 0.95)),
+  ];
+
+  const rng2 = mulberry32(42);
+  const perm = rows.map((_, i) => i);
+  for (let i = perm.length - 1; i > 0; i--) {
+    const j = Math.floor(rng2() * (i + 1));
+    const tmp = perm[i]!;
+    perm[i] = perm[j]!;
+    perm[j] = tmp;
+  }
+  const nTest = Math.floor(rows.length / 4);
+  const randTest = perm.slice(0, nTest).map((i) => rows[i]!);
+  const randTrain = perm.slice(nTest).map((i) => rows[i]!);
+  const randModel = fitModel(randTrain, t);
+  const randScores = levelScores(randModel, randTest);
+  const randActual = randTest.map((r) => r.logMcap);
+  const randLevel = aucTopQuartile(randScores, randActual);
+  const randRatio = aucTopQuartile(
+    ratioScores(randModel, randTest),
+    ratioActual(randTest),
+  );
+  return {
+    inLevel: round4(inLevel),
+    inRatio: round4(inRatio),
+    wfLevel: round4(wfLevel),
+    wfRatio: round4(wfRatio),
+    wfN: wfTest.length,
+    randLevel: round4(randLevel),
+    randRatio: round4(randRatio),
+    randN: randTest.length,
+    wfRatioCi,
+  };
+}
+
 // ------------------------------------------------------------------ token-odds model
 // The share of dated peers that record a token, by age bucket, shrunk
 // toward the base rate. Brier-scored by deterministic 5-fold cross
@@ -702,6 +854,84 @@ function oddsBrier(dated: { age: number; token: boolean }[]): {
     baseBrier: brierScore(actuals.map(() => baseRate), actuals),
     baseRate,
   };
+}
+
+/**
+ * Walk-forward Brier for the odds model: buckets fit on the oldest 75% of
+ * dated peers, scored on the newest 25% — the same direction the value
+ * model's walk-forward uses (train old, test new). The 5-fold CV Brier
+ * above is direction-neutral; this one is the temporal hold-out.
+ */
+function oddsWfBrier(dated: { age: number; token: boolean }[]): {
+  brier: number;
+  baseBrier: number;
+  baseRate: number;
+  n: number;
+} {
+  const sorted = [...dated].sort((a, b) => b.age - a.age); // oldest first
+  const cut = Math.floor(sorted.length * 0.75);
+  const train = sorted.slice(0, cut);
+  const test = sorted.slice(cut);
+  const { buckets, baseRate } = oddsBuckets(train);
+  const preds = test.map((d) => oddsForAge(d.age, buckets, baseRate));
+  const actuals = test.map((d) => (d.token ? 1 : 0));
+  return {
+    brier: round4(brierScore(preds, actuals)),
+    baseBrier: round4(brierScore(actuals.map(() => baseRate), actuals)),
+    baseRate: round4(baseRate),
+    n: test.length,
+  };
+}
+
+/**
+ * Bootstrap rank ranges for the board's top 10: 200 refits of the final
+ * model on comparables resampled with replacement (seeded), re-scoring the
+ * candidates with their stored odds and edge factor held fixed — only the
+ * fitted curve is bootstrapped. Returns [slug, P10, median, P90] per
+ * top-10 row. Stability to the fitting sample, not a prediction of the
+ * judge.
+ */
+function bootstrapTopRanks(
+  fitRows: FitRow[],
+  t: TermSet,
+  cands: {
+    slug: string;
+    rank: number;
+    fitRow: FitRow;
+    odds: number;
+    edge: number;
+  }[],
+): [string, number, number, number][] {
+  const top = [...cands].sort((a, b) => a.rank - b.rank).slice(0, 10);
+  const ranks = new Map<string, number[]>();
+  for (const c of top) ranks.set(c.slug, []);
+  const rng = mulberry32(42);
+  for (let b = 0; b < 200; b++) {
+    const boot = fitRows.map(
+      () => fitRows[Math.floor(rng() * fitRows.length)]!,
+    );
+    const m = fitModel(boot, t);
+    const scored = cands.map((c) => ({
+      slug: c.slug,
+      implied: Math.exp(predictLog(m, c.fitRow)) * c.edge * c.odds,
+    }));
+    scored.sort(
+      (a, b2) => b2.implied - a.implied || (a.slug < b2.slug ? -1 : 1),
+    );
+    scored.forEach((s, i) => {
+      const list = ranks.get(s.slug);
+      if (list) list.push(i + 1);
+    });
+  }
+  return top.map((c) => {
+    const rs = [...ranks.get(c.slug)!].sort((a, b) => a - b);
+    return [
+      c.slug,
+      round4(quantileOf(rs, 0.1)),
+      round4(quantileOf(rs, 0.5)),
+      round4(quantileOf(rs, 0.9)),
+    ] as [string, number, number, number];
+  });
 }
 
 // ------------------------------------------------------------------ farm plan
@@ -1135,6 +1365,10 @@ interface Built {
   flatBaselineMiss: number;
   flatLooMiss: number;
   looMiss: number;
+  auc: AucEvidence;
+  oddsWfBrier: { brier: number; baseBrier: number; baseRate: number; n: number };
+  bootstrapRanks: [string, number, number, number][];
+  snapshotSha256: string;
   residualQuantiles: { p10: number; p25: number; p75: number; p90: number };
   rangeHonesty: { p25_75: number; p10_90: number };
   oddsBuckets: OddsBucket[];
@@ -1155,7 +1389,7 @@ interface Built {
   edgeFactors: { kind: string; factor: number; basis: string; reason: string }[];
 }
 
-function scoreAll(snap: Snap): Built {
+function scoreAll(snap: Snap, snapshotSha256: string): Built {
   // Clean comparables: a token-bearing protocol with a real market cap and
   // a real TVL. A recorded mcap of 0 (or -1) is missing data, not a zero.
   const clean = snap.protocols.filter(
@@ -1163,6 +1397,11 @@ function scoreAll(snap: Snap): Built {
   );
   const ratios = clean.map((p) => p.mcap_usd! / p.tvl_usd);
   const globalMedian = medianOf(ratios);
+  // Categories with at least one token-bearing comparable in the snapshot.
+  // This is a fact about the data, not about the fitted model: the flag
+  // "no category comparables" must not fire for every row just because the
+  // fitted model carries no category term.
+  const catsWithData = new Set(clean.map((p) => p.category ?? 'Other'));
 
   // The median age of the dated comparables, for the protocols whose
   // listing date the snapshot does not record.
@@ -1188,23 +1427,29 @@ function scoreAll(snap: Snap): Built {
   const fitRows = clean.map(toFitRow);
   // Dated comparables, oldest first: the walk-forward hold-out is the
   // newest tokens, the ones a launch radar would have to predict next.
+  // daysSince grows with age (days from listing to the snapshot), so
+  // oldest-first is DESCENDING daysSince — ascending here would train on
+  // the newest tokens and test on the oldest, the reverse of this comment
+  // (v3 did exactly that; v4 fixes it).
   const datedFit = clean
     .filter((p) => daysSince(snap.as_of, p.listed_at) !== null)
     .sort(
       (a, b) =>
-        daysSince(snap.as_of, a.listed_at)! - daysSince(snap.as_of, b.listed_at)!,
+        daysSince(snap.as_of, b.listed_at)! - daysSince(snap.as_of, a.listed_at)!,
     )
     .map(toFitRow);
   const datedRatios = clean
     .filter((p) => daysSince(snap.as_of, p.listed_at) !== null)
     .sort(
       (a, b) =>
-        daysSince(snap.as_of, a.listed_at)! - daysSince(snap.as_of, b.listed_at)!,
+        daysSince(snap.as_of, b.listed_at)! - daysSince(snap.as_of, a.listed_at)!,
     )
     .map((p) => p.mcap_usd! / p.tvl_usd);
 
   const terms = evaluateTerms(fitRows, datedFit, ratios, datedRatios);
   const finalModel = fitModel(fitRows, terms.base);
+  // AUC evidence for the fitted model, on the term set the board uses.
+  const auc = aucEvidence(fitRows, datedFit, terms.base);
   const intercept = finalModel.beta[0]!;
   const slope = finalModel.beta[1]!;
   const termParts = [`${round4(intercept)}`, `${round4(slope)} * log(tvl)`];
@@ -1260,6 +1505,7 @@ function scoreAll(snap: Snap): Built {
     .filter((d): d is { age: number; token: boolean } => d.age !== null);
   const { buckets: oddsTable, baseRate } = oddsBuckets(datedPeers);
   const { brier, baseBrier } = oddsBrier(datedPeers);
+  const oddsWf = oddsWfBrier(datedPeers);
 
   // Stablecoin-adjacent factor, from the snapshot: the median mcap/TVL
   // of stablecoin-adjacent comparables over the global median.
@@ -1298,7 +1544,7 @@ function scoreAll(snap: Snap): Built {
     const fitRow = toFitRow(p);
     const fitted = Math.exp(predictLog(finalModel, fitRow));
     const catLogEffect = finalModel.catEff.get(p.category ?? 'Other');
-    const hasCatData = catLogEffect !== undefined;
+    const hasCatData = catsWithData.has(p.category ?? 'Other');
     const catEffect = Math.exp(catLogEffect ?? 0);
     const adjustments = edgeAdjustments(p, stableFactor);
     const edgeFactor = adjustments.reduce((s, a) => s * a.factor, 1);
@@ -1375,6 +1621,20 @@ function scoreAll(snap: Snap): Built {
       farm_steps: farm.steps,
     };
   });
+
+  // Bootstrap rank ranges for the top 10 rows (200 refits; the fitted
+  // curve is the only thing resampled — odds and edge factors stay fixed).
+  const bootstrapRanks = bootstrapTopRanks(
+    fitRows,
+    terms.base,
+    scored.map((s, i) => ({
+      slug: s.p.slug,
+      rank: i + 1,
+      fitRow: toFitRow(s.p),
+      odds: s.odds,
+      edge: s.edgeFactor,
+    })),
+  );
 
   // Live-token protocols, set aside: market cap is a fact, not a model.
   const live = snap.protocols
@@ -1460,7 +1720,7 @@ function scoreAll(snap: Snap): Built {
     .map((p) => [p.name, p.tvl_usd, p.category ?? 'Other', exclusionReason(p)] as [string, number, string, string]);
 
   const noCategoryDataRows = rows.filter(
-    (r) => !finalModel.catEff.has(r.category ?? 'Other'),
+    (r) => !catsWithData.has(r.category ?? 'Other'),
   ).length;
 
   return {
@@ -1480,6 +1740,10 @@ function scoreAll(snap: Snap): Built {
     flatBaselineMiss: round4(terms.flatWf),
     flatLooMiss: round4(terms.flatLoo),
     looMiss: round4(terms.baseLoo),
+    auc,
+    oddsWfBrier: oddsWf,
+    bootstrapRanks,
+    snapshotSha256,
     residualQuantiles,
     rangeHonesty,
     oddsBuckets: oddsTable,
@@ -1569,8 +1833,9 @@ function dataScript(
     p.mcap_usd,
   ]);
   const payload = {
-    v: 2,
+    v: 3,
     as_of: snap.as_of,
+    snapshot_sha256: built.snapshotSha256,
     floor_usd: snap.floor_usd,
     model_version: MODEL_VERSION,
     fittedFormula: built.fittedFormula,
@@ -1586,12 +1851,18 @@ function dataScript(
       flat_held_out_miss: built.flatBaselineMiss,
       residual_quantiles_log: built.residualQuantiles,
       range_honesty: built.rangeHonesty,
+      auc: built.auc,
     },
     termTable: built.termTable,
+    bootstrapRanks: built.bootstrapRanks,
     odds: {
       baseRate: built.baseRate,
       brierScore: built.brierScore,
       baseBrier: built.baseBrier,
+      wfBrier: built.oddsWfBrier.brier,
+      wfBaseBrier: built.oddsWfBrier.baseBrier,
+      wfBaseRate: built.oddsWfBrier.baseRate,
+      wfN: built.oddsWfBrier.n,
       shrink_k: ODDS_SHRINK_K,
       buckets: built.oddsBuckets.map((b) => [
         b.lo,
@@ -1720,8 +1991,12 @@ if (!existsSync(inputFile)) {
 }
 const out = opt('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
-const snap = readSnapshot(readFileSync(inputFile, 'utf8'));
-const built = scoreAll(snap);
+const inputBytes = readFileSync(inputFile);
+const snapshotSha256 = createHash('sha256')
+  .update(inputBytes)
+  .digest('hex');
+const snap = readSnapshot(inputBytes.toString('utf8'));
+const built = scoreAll(snap, snapshotSha256);
 const problem = boardProblem(built.rows, snap);
 if (problem !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${problem}\n`);
@@ -1758,6 +2033,7 @@ process.stdout.write(
   `token radar: ${snap.protocols.length} protocols, ${snap.watchlist.length} on the watchlist, ${built.rows.length} rows scored (${built.rows.length - snap.watchlist.length} early, ${built.live.length} live set aside, ${built.excluded.length} excluded)\n` +
     `token radar: fitted ${built.fittedFormula}\n` +
     `token radar: LOO miss x${built.looMiss} (flat x${built.flatLooMiss}), walk-forward miss x${built.heldOutMiss} (flat x${built.flatBaselineMiss}); range honesty P25-P75 ${built.rangeHonesty.p25_75}, P10-P90 ${built.rangeHonesty.p10_90}\n` +
+    `token radar: AUC in-sample level ${built.auc.inLevel} / ratio ${built.auc.inRatio}, walk-forward level ${built.auc.wfLevel} / ratio ${built.auc.wfRatio} (n=${built.auc.wfN}, 90% CI ${built.auc.wfRatioCi[0]}-${built.auc.wfRatioCi[1]}), random level ${built.auc.randLevel} / ratio ${built.auc.randRatio} (n=${built.auc.randN}); odds walk-forward Brier ${built.oddsWfBrier.brier} (base ${built.oddsWfBrier.baseBrier}, n=${built.oddsWfBrier.n}); snapshot sha256 ${snapshotSha256.slice(0, 12)}\n` +
     `token radar: odds base rate ${built.baseRate}, Brier ${built.brierScore} (base ${built.baseBrier}); ledger ranked ${built.ledger.ranked} / priced ${built.ledger.tokenTradesPriced} / recorded-no-cap ${built.ledger.tokenRecordedNoCap} / out-by-rule ${built.ledger.outByRule} = ${built.ledger.total}\n` +
     `token radar: verdicts FARM ${built.verdictCounts.FARM}, MARGINAL ${built.verdictCounts.MARGINAL}, THIN ${built.verdictCounts.THIN}, SKIP ${built.verdictCounts.SKIP}; no-category-data rows ${built.noCategoryDataRows}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,

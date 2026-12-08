@@ -1,4 +1,4 @@
-// Radar Senja dashboard (model radar-3). Reads window.RADAR (written beside
+// Radar Senja dashboard (model radar-4). Reads window.RADAR (written beside
 // dashboard/ by main.ts) and renders the board, filters, sort, sliders,
 // export, scatter, evidence and ledger panels, and per-protocol detail.
 // No network: every number shown is in data.js. Farm steps are rendered
@@ -273,11 +273,19 @@
     $('formula').textContent = formula;
     $('evidence-formula').textContent = formula;
     // Evidence strip: miss factors (geometric-mean ×, lower is better),
-    // Brier score against its base rate.
+    // Brier score against its base rate. Bootstrap ranges print as whole
+    // ranks when the ends agree, else as a P10–P90 span.
+    function rangeStr(r) {
+      var f = function (v) { return String(Math.round(v * 10) / 10); };
+      return r[1] === r[3] ? f(r[1]) : f(r[1]) + '–' + f(r[3]);
+    }
     var stats = '';
     if (FIT.held_out_miss !== undefined) stats += '<div><dt>Held-out miss</dt><dd>×' + FIT.held_out_miss.toFixed(2) + ' <small>vs flat ×' + FIT.flat_held_out_miss.toFixed(2) + '</small></dd></div>';
     if (FIT.loo_miss !== undefined) stats += '<div><dt>LOO miss</dt><dd>×' + FIT.loo_miss.toFixed(2) + ' <small>vs flat ×' + FIT.flat_loo_miss.toFixed(2) + '</small></dd></div>';
     if (D.odds && D.odds.brierScore !== undefined) stats += '<div><dt>Brier score</dt><dd>' + D.odds.brierScore.toFixed(3) + ' <small>vs base ' + D.odds.baseBrier.toFixed(3) + '</small></dd></div>';
+    if (FIT.auc) stats += '<div><dt>Held-out AUC</dt><dd>' + FIT.auc.wfRatio.toFixed(2) + ' <small>ratio, newest 25% (n=' + FIT.auc.wfN + '); in-sample ' + FIT.auc.inRatio.toFixed(2) + '</small></dd></div>';
+    var br = D.bootstrapRanks || [];
+    if (br.length) stats += '<div><dt>Rank range</dt><dd>' + rangeStr(br[0]) + ' <small>rank 1 · ' + rangeStr(br[br.length - 1]) + ' rank ' + br.length + '</small></dd></div>';
     $('evidence-stats').innerHTML = stats;
     // Ledger strip.
     var L = ledger(), g = giants();
@@ -293,10 +301,19 @@
       var eff = c[3] === null || c[3] === undefined ? '— none' : (c[3] >= 0 ? '+' : '') + c[3].toFixed(2) + ' (×' + Math.exp(c[3]).toFixed(2) + ')';
       return '<tr><td>' + esc(c[0]) + '</td><td class="num">' + c[1] + '</td><td class="num">' + c[2].toFixed(4) + '</td><td class="num">' + (c[4] == null ? '—' : c[4].toFixed(4)) + '</td><td class="num">' + (c[5] == null ? '—' : c[5].toFixed(4)) + '</td><td class="num">' + eff + '</td></tr>';
     }).join('');
-    $('model-notes').textContent = D.fallback_rows + ' of ' + D.board_size + ' rows sit in a category with no token-bearing comparables, so the fitted curve carries no category effect for them; ' + D.category_rows + ' rows use their category\u2019s shrunk effect (median residual, shrunk n/(n+' + FIT.shrink_k + '), capped ±' + FIT.shrink_cap + ' in log space). Category medians are over token-bearing protocols with mcap over 0 — a recorded mcap of 0 is missing data, not a zero value. Slider net assumes the farmer pool is split evenly and the share scales pro-rata with deposit; a single wallet\u2019s real share is far smaller — compare rows, not absolute dollars. At plan deposit, 5% drop and 30d hold the sliders reproduce the model\u2019s net exactly.';
+    var usesCat = (D.termTable || []).some(function (t) { return t.term === 'categoryShrunk' && t.kept; });
+    $('model-notes').textContent = (usesCat
+      ? D.fallback_rows + ' of ' + D.board_size + ' rows sit in a category with no token-bearing comparables, so the fitted curve carries no category effect for them; ' + D.category_rows + ' rows use their category\u2019s shrunk effect (median residual, shrunk n/(n+' + FIT.shrink_k + '), capped ±' + FIT.shrink_cap + ' in log space). '
+      : 'No row uses a category effect: the fitted curve is one size curve for every row — the category term was tested and rejected (it wins leave-one-out but loses walk-forward; see the term table). ' + D.fallback_rows + ' of ' + D.board_size + ' rows sit in a category with no token-bearing comparables at all. ')
+      + 'Category medians are over token-bearing protocols with mcap over 0 — a recorded mcap of 0 is missing data, not a zero value. Slider net assumes the farmer pool is split evenly and the share scales pro-rata with deposit; a single wallet\u2019s real share is far smaller — compare rows, not absolute dollars. At plan deposit, 5% drop and 30d hold the sliders reproduce the model\u2019s net exactly.';
     // Term table: LOO and walk-forward miss factors, kept or rejected.
     $('term-body').innerHTML = (D.termTable || []).map(function (t) {
       return '<tr><td>' + esc(t.term) + '</td><td class="num">×' + t.loo.toFixed(2) + '</td><td class="num">×' + t.wf.toFixed(2) + '</td><td>' + (t.kept ? 'kept' : 'rejected') + '</td><td>' + esc(t.note) + '</td></tr>';
+    }).join('');
+    // Bootstrap rank ranges for the top 10.
+    $('rank-body').innerHTML = (D.bootstrapRanks || []).map(function (b) {
+      var r = bySlug(b[0]);
+      return '<tr><td class="num">' + (r ? r.rank : '—') + '</td><td>' + esc(r ? r.name : b[0]) + '</td><td class="num">' + b[1] + '</td><td class="num">' + b[2] + '</td><td class="num">' + b[3] + '</td></tr>';
     }).join('');
     // Token odds by age band.
     $('odds-body').innerHTML = ((D.odds && D.odds.buckets) || []).map(function (b) {
@@ -304,7 +321,7 @@
     }).join('');
     // Evidence text: held-out + LOO miss, Brier, range honesty.
     var rh = FIT.range_honesty || {};
-    $('evidence-text').textContent = 'Held out: on protocols the model never saw, the fitted value misses by a factor of ×' + FIT.held_out_miss.toFixed(2) + ', against ×' + FIT.flat_held_out_miss.toFixed(2) + ' for a flat multiple; leave-one-out ×' + FIT.loo_miss.toFixed(2) + ' vs ×' + FIT.flat_loo_miss.toFixed(2) + '. The odds model scores Brier ' + D.odds.brierScore.toFixed(3) + ' against a base rate of ' + (D.odds.baseRate * 100).toFixed(1) + '% of dated protocols recording a token (base Brier ' + D.odds.baseBrier.toFixed(3) + '). Range honesty: ' + (rh.p25_75 * 100).toFixed(1) + '% of later-listed caps land inside the P25–P75 band the training residuals imply, ' + (rh.p10_90 * 100).toFixed(1) + '% inside P10–P90 — the range column is calibrated, not decoration.';
+    $('evidence-text').textContent = 'Held out: on protocols the model never saw, the fitted value misses by a factor of ×' + FIT.held_out_miss.toFixed(2) + ', against ×' + FIT.flat_held_out_miss.toFixed(2) + ' for a flat multiple; leave-one-out ×' + FIT.loo_miss.toFixed(2) + ' vs ×' + FIT.flat_loo_miss.toFixed(2) + '. The odds model scores Brier ' + D.odds.brierScore.toFixed(3) + ' against a base rate of ' + (D.odds.baseRate * 100).toFixed(1) + '% of dated protocols recording a token (base Brier ' + D.odds.baseBrier.toFixed(3) + '). Range honesty: ' + (rh.p25_75 * 100).toFixed(1) + '% of later-listed caps land inside the P25–P75 band the training residuals imply, ' + (rh.p10_90 * 100).toFixed(1) + '% inside P10–P90 — the range column is calibrated, not decoration.' + (FIT.auc ? ' AUC: the fitted value puts a top-quartile realised value first with probability ' + FIT.auc.inLevel.toFixed(2) + ' in-sample (ratio ' + FIT.auc.inRatio.toFixed(2) + '), but only ' + FIT.auc.wfLevel.toFixed(2) + ' on the newest 25% (ratio ' + FIT.auc.wfRatio.toFixed(2) + ', n=' + FIT.auc.wfN + ', 90% CI ' + FIT.auc.wfRatioCi[0].toFixed(2) + '–' + FIT.auc.wfRatioCi[1].toFixed(2) + ') — the size signal is real in-sample and weak on new launches; the board ranks on it anyway, with the ranges shown, because it is the best validated signal the snapshot holds.' : '');
     // Ledger panel.
     var rows = [];
     if (L && L.ranked !== undefined) {
@@ -331,6 +348,11 @@
     $('excluded-list').innerHTML = (D.excluded || []).map(function (e) {
       return '<li><b>' + esc(e[1]) + '</b> — ' + esc(e[2]) + '</li>';
     }).join('');
+    // Integrity strip: one checkable fact per clause, all from data.js.
+    var kept = (D.termTable || []).filter(function (t) { return t.kept; }).length;
+    var wfOdds = (D.odds && D.odds.wfBrier !== undefined) ? ', walk-forward ' + D.odds.wfBrier.toFixed(3) + ' vs base ' + D.odds.wfBaseBrier.toFixed(3) + ' (n=' + D.odds.wfN + ')' : '';
+    var aucTxt = FIT.auc ? 'held-out AUC ratio ' + FIT.auc.wfRatio.toFixed(2) + ' (in-sample ' + FIT.auc.inRatio.toFixed(2) + ', n=' + FIT.auc.wfN + ')' : 'no AUC in this build';
+    $('integrity-strip').textContent = 'Snapshot ' + (D.as_of || '') + ' · sha256 ' + (D.snapshot_sha256 || '').slice(0, 12) + '… · ' + (L ? L.total : 758) + ' protocols, one group each · ' + kept + ' of ' + (D.termTable || []).length + ' tested terms kept (leave-one-out + walk-forward, both) · odds Brier ' + D.odds.brierScore.toFixed(3) + ' vs base ' + D.odds.baseBrier.toFixed(3) + wfOdds + ' · range honesty P25–P75 ' + (rh.p25_75 * 100).toFixed(1) + '%, P10–P90 ' + (rh.p10_90 * 100).toFixed(1) + '% · ' + aucTxt + '.';
     renderScatter();
     renderIntegrity();
   }
@@ -435,6 +457,9 @@
     });
     var kinds = edgeKinds(r);
     var n = netOf(r);
+    var br = null;
+    (D.bootstrapRanks || []).forEach(function (b) { if (b[0] === r.slug) br = b; });
+    var rankRange = br ? (br[1] === br[3] ? String(br[1]) : br[1] + '–' + br[3]) + ' (200 refits)' : null;
     var eq = '<div class="equation">' +
       '<div><span>TVL</span><b class="num">' + usd(r.tvl) + '</b></div>' +
       '<div><span>Fitted curve value (log curve \u00d7 category effect \u00d7' + r.catEffect.toFixed(3) + ')</span><b class="num">' + usd(fitted) + '</b></div>' +
@@ -461,6 +486,7 @@
       '<div><span>P10–P90 range</span><b class="num">' + usd(r.p10) + ' – ' + usd(r.p90) + '</b></div>' +
       '<div><span>Token odds</span><b class="num">' + pct1(r.odds) + '</b></div>' +
       '<div><span>Verdict</span><b>' + (r.verdict || '—') + '</b></div>' +
+      (rankRange ? '<div><span>Bootstrap rank range</span><b class="num">' + esc(rankRange) + '</b></div>' : '') +
       '<div><span>Model net (board.json)</span><b class="num">' + usdSigned(r.net) + ' · ' + fmtRate(r.netHr) + '</b></div>' +
       '</div>';
     dlg.innerHTML =

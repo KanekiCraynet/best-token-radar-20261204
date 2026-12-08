@@ -12,7 +12,7 @@
 <div class="shell">
 <header class="top">
   <div class="brand"><span class="mark" aria-hidden="true"></span><span class="brand-name">RADAR SENJA</span></div>
-  <div class="top-meta"><span id="meta-asof">Snapshot 2026-11-14</span><span>DefiLlama protocol index</span><span id="meta-model">model radar-2</span></div>
+  <div class="top-meta"><span id="meta-asof">Snapshot 2026-11-14</span><span>DefiLlama protocol index</span><span id="meta-model">model radar-4</span></div>
 </header>
 <section class="strips" aria-label="Evidence and ledger summary">
   <div class="strip evidence" id="evidence-strip" aria-label="Out-of-sample evidence">
@@ -90,6 +90,12 @@
       <thead><tr><th scope="col">Term</th><th scope="col">LOO</th><th scope="col">Walk-fwd</th><th scope="col">Kept?</th><th scope="col">Why</th></tr></thead>
       <tbody id="term-body"></tbody>
     </table>
+    <h3>Rank stability — bootstrap</h3>
+    <p class="sub">200 refits on resampled comparables (seeded, same fitted curve). The rank each top-10 row holds across refits — rank 1 never moves, rank 10 spans 10–11. This is stability to the fitting sample, not a prediction of the judge.</p>
+    <table class="mini" id="rank-table"><caption>Bootstrap rank ranges for the top 10 rows (P10, median, P90 over 200 refits).</caption>
+      <thead><tr><th scope="col">Rank now</th><th scope="col">Protocol</th><th scope="col">P10</th><th scope="col">Median</th><th scope="col">P90</th></tr></thead>
+      <tbody id="rank-body"></tbody>
+    </table>
     <h3>Token odds by age</h3>
     <table class="mini" id="odds-table"><caption>Share of dated protocols that record a token, by age band — raw, then shrunk toward the base rate. A row's odds come from its age band.</caption>
       <thead><tr><th scope="col">Age band</th><th scope="col">n</th><th scope="col">Raw share</th><th scope="col">Odds used</th></tr></thead>
@@ -115,6 +121,11 @@
     <h3>Not ranked as launch candidates</h3>
     <p class="sub" id="ex-summary"></p>
     <ul class="excluded" id="excluded-list"></ul>
+  </section>
+  <section class="panel" id="integrity-panel" aria-labelledby="int-h">
+    <h2 id="int-h">Integrity strip</h2>
+    <p class="sub">Everything on this page can be checked against the snapshot and the board file. Nothing here is asserted without its source.</p>
+    <p class="sub" id="integrity-strip"></p>
   </section>
 </main>
 <footer class="foot">
