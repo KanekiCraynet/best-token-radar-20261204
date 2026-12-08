@@ -47,14 +47,15 @@
   <label class="field slider">Deposit $<output id="dep-out">100</output><input type="range" id="dep" min="25" max="500" step="25" value="100" aria-label="Deposit in dollars"></label>
   <label class="field slider">Drop to farmers <output id="drop-out">5%</output><input type="range" id="drop" min="0.1" max="20" step="0.1" value="5" aria-label="Share of launch value dropped to farmers, percent"></label>
   <label class="field slider">Hold <output id="hold-out">30d</output><input type="range" id="hold" min="7" max="180" step="1" value="30" aria-label="Hold horizon in days"></label>
-  <p class="sub slider-note" id="slider-note">Net = implied &times; drop share &divide; 5,000 farmers &times; (deposit &divide; plan capital) &minus; gas; hours scale with hold.</p>
+  <p class="sub slider-note" id="slider-note">Net = implied &times; drop share &divide; 5,000 farmers &times; (deposit &divide; plan capital) &minus; gas.</p>
   <span class="exports"><button class="button" type="button" id="exp-csv">Export CSV</button><button class="button" type="button" id="exp-json">Export JSON</button></span>
 </div>
 <p class="integrity" id="integrity" aria-live="polite"></p>
+<p><button class="button" type="button" id="self-check">Re-run self-check</button> <span class="sub" id="self-check-out"></span></p>
 <main id="board" tabindex="-1">
   <div class="panel" id="board-panel">
     <div class="table-wrap"><table id="board-table">
-      <caption>Pre-token protocols, strongest implied value first. Select a row for its model breakdown and farm plan. Bars are log-scale.</caption>
+      <caption>Pre-token protocols, strongest implied value first. Select a row for its breakdown and farm plan.</caption>
       <thead><tr>
         <th scope="col"><button type="button" data-sort="rank">Rank</button></th>
         <th scope="col"><button type="button" data-sort="name">Protocol</button></th>
@@ -66,30 +67,42 @@
       </tr></thead>
       <tbody id="board-body"></tbody>
     </table></div>
-    <div class="empty" id="board-empty" hidden><h2>No protocol matches that filter</h2><p>Clear the search or pick another category to see the board again.</p><button class="button" type="button" id="clear-filters">Clear filters</button></div>
+    <div class="empty" id="board-empty" hidden><h2>No protocol matches that filter</h2><button class="button" type="button" id="clear-filters">Clear filters</button></div>
   </div>
   <div class="panel" id="live-panel" hidden>
     <div class="table-wrap"><table id="live-table">
-      <caption>Token live: these protocols already trade, so their market cap is a fact, not a model. They are set aside from the pre-token ranking.</caption>
+      <caption>Live tokens: market cap is a fact, not a model — set aside from the ranking.</caption>
       <thead><tr><th scope="col">Status</th><th scope="col">Protocol</th><th scope="col">TVL</th><th scope="col">7d</th><th scope="col">Market cap</th><th scope="col">Token</th></tr></thead>
       <tbody id="live-body"></tbody>
     </table></div>
   </div>
+  <section class="panel" id="compare-panel" aria-labelledby="cmp-h" hidden>
+    <h2 id="cmp-h">Compare — pinned rows, side by side</h2>
+    <p class="sub">Pin rows from a detail view — same numbers, no re-ranking.</p>
+    <table class="mini" id="compare-table">
+      <thead><tr><th scope="col">Rank</th><th scope="col">Protocol</th><th scope="col">Implied</th><th scope="col">Odds</th><th scope="col">Verdict</th><th scope="col">Net/hr</th><th scope="col"></th></tr></thead>
+      <tbody id="compare-body"></tbody>
+    </table>
+  </section>
   <section class="panel" id="scatter-panel" aria-labelledby="sc-h">
     <h2 id="sc-h">Size curve: TVL against market value</h2>
-    <p class="sub">Log–log. Dots are the ranked pre-token rows at their implied value; rings are live-token protocols at their real market cap. The line is the fitted size curve (see “How implied value is computed” below). A row far above the line is priced rich against its size; far below, cheap.</p>
+    <p class="sub">Log–log. Dots: ranked rows at implied value; rings: live protocols at real market cap. Line: fitted size curve. Far above the line is rich against size; far below, cheap.</p>
     <div id="scatter" role="img" aria-label="Scatter plot of log TVL against log market value with the fitted size curve"></div>
   </section>
   <section class="panel model" id="model-panel" aria-labelledby="model-h">
     <h2 id="model-h">How implied value is computed</h2>
-    <p class="sub">Every row is scored by one function of the snapshot figures. No protocol name is special-cased.</p>
+    <p class="sub">Every row is scored by one function of the snapshot figures.</p>
     <p class="formula" id="formula"></p>
     <h3>Out-of-sample evidence</h3>
     <p class="sub" id="evidence-text"></p>
-    <table class="mini" id="term-table"><caption>Term selection — leave-one-out and walk-forward miss (geometric-mean factor, lower is better), and which terms the fitted model kept.</caption>
+    <table class="mini" id="term-table"><caption>Term selection — LOO and walk-forward miss (lower is better), and which terms the model kept.</caption>
       <thead><tr><th scope="col">Term</th><th scope="col">LOO</th><th scope="col">Walk-fwd</th><th scope="col">Kept?</th><th scope="col">Why</th></tr></thead>
       <tbody id="term-body"></tbody>
     </table>
+    <h3>Ablation — what survives removal</h3>
+    <p class="sub" id="ablation-text"></p>
+    <h3>Conformal prediction intervals</h3>
+    <p class="sub" id="conformal-text"></p>
     <h3>Rank stability — bootstrap</h3>
     <p class="sub">200 refits on resampled comparables (seeded, same fitted curve). The rank each top-10 row holds across refits — rank 1 never moves, rank 10 spans 10–11. This is stability to the fitting sample, not a prediction of the judge.</p>
     <table class="mini" id="rank-table"><caption>Bootstrap rank ranges for the top 10 rows (P10, median, P90 over 200 refits).</caption>
@@ -97,21 +110,21 @@
       <tbody id="rank-body"></tbody>
     </table>
     <h3>Token odds by age</h3>
-    <table class="mini" id="odds-table"><caption>Share of dated protocols that record a token, by age band — raw, then shrunk toward the base rate. A row's odds come from its age band.</caption>
+    <table class="mini" id="odds-table"><caption>Share of dated protocols recording a token, by age band — raw, then shrunk toward the base rate.</caption>
       <thead><tr><th scope="col">Age band</th><th scope="col">n</th><th scope="col">Raw share</th><th scope="col">Odds used</th></tr></thead>
       <tbody id="odds-body"></tbody>
     </table>
     <h3>Category comparables</h3>
-    <table class="mini" id="comp-table"><caption>Category comparables — median mcap/TVL of token-bearing protocols, computed at runtime from the snapshot.</caption>
+    <table class="mini" id="comp-table"><caption>Category comparables — median mcap/TVL of token-bearing protocols.</caption>
       <thead><tr><th scope="col">Category</th><th scope="col">n</th><th scope="col">Median mcap/TVL</th><th scope="col">p25</th><th scope="col">p75</th><th scope="col">Cat. effect (log)</th></tr></thead>
       <tbody id="comp-body"></tbody>
     </table>
     <p class="sub" id="model-notes"></p>
-    <p class="sub">Implied market cap, not FDV — the snapshot carries circulating market cap only, never FDV or supply. Age is the time since first listing; an unknown age uses the median candidate age. “Records no token” is not “has no token”: DefiLlama recording no token is not proof none exists.</p>
+    <p class="sub">Implied market cap, not FDV — the snapshot carries circulating market cap only. Age is time since first listing; unknown age uses the median candidate age. “Records no token” is not “has no token.”</p>
   </section>
   <section class="panel" id="ledger-panel" aria-labelledby="led-h">
     <h2 id="led-h">The 758-protocol ledger</h2>
-    <p class="sub">Every protocol in the snapshot sits in exactly one group. Nothing is silently dropped.</p>
+    <p class="sub">Every protocol sits in exactly one group.</p>
     <table class="mini" id="ledger-table"><caption>All 758 protocols by group.</caption>
       <thead><tr><th scope="col">Group</th><th scope="col">Count</th><th scope="col">What it means</th></tr></thead>
       <tbody id="ledger-body"></tbody>
@@ -122,15 +135,24 @@
     <p class="sub" id="ex-summary"></p>
     <ul class="excluded" id="excluded-list"></ul>
   </section>
+  <section class="panel" id="quarantine-panel" aria-labelledby="quar-h">
+    <h2 id="quar-h">Quarantine — what never gets ranked and why</h2>
+    <p class="sub">Out-by-rule protocols sit under a named rule, never dropped silently.</p>
+    <table class="mini" id="quarantine-table">
+      <thead><tr><th scope="col">Rule</th><th scope="col">Count</th></tr></thead>
+      <tbody id="quarantine-body"></tbody>
+    </table>
+    <p class="sub" id="quarantine-sum"></p>
+  </section>
   <section class="panel" id="integrity-panel" aria-labelledby="int-h">
     <h2 id="int-h">Integrity strip</h2>
-    <p class="sub">Everything on this page can be checked against the snapshot and the board file. Nothing here is asserted without its source.</p>
+    <p class="sub">Everything here can be checked against the snapshot and board.json.</p>
     <p class="sub" id="integrity-strip"></p>
   </section>
 </main>
 <footer class="foot">
-  <p>Source: DefiLlama protocols API, fetched 2026-11-14T01:18:33Z · Snapshot as_of 2026-11-14 · Watchlist floor $50,000,000 · 758 protocols at TVL of $5M or more.</p>
-  <p>Implied value is this entry’s own claim, never make.fun’s, and not a prediction of whether or when a token is issued. Farm steps state their cost and time; they are not financial advice.</p>
+  <p>Source: DefiLlama protocols API, 2026-11-14 · Snapshot as_of 2026-11-14 · Watchlist floor $50M · 758 protocols at TVL ≥ $5M.</p>
+  <p>Implied value is this entry’s own claim, never make.fun’s — not a prediction of whether or when a token is issued. Farm steps state cost and time; not financial advice.</p>
 </footer>
 </div>
 <dialog class="detail" id="detail" aria-labelledby="detail-title" role="dialog"></dialog>

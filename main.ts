@@ -375,6 +375,10 @@ interface FitRow {
   logChains: number;
   chg: number;
   cat: string;
+  ageDays: number | null;
+  chgRaw: number;
+  noise1: number;
+  noise2: number;
 }
 
 interface TermSet {
@@ -382,6 +386,8 @@ interface TermSet {
   chains: boolean;
   chg: boolean;
   cat: boolean;
+  noise1: boolean;
+  noise2: boolean;
 }
 
 interface Fitted {
@@ -395,6 +401,8 @@ function designRow(r: FitRow, t: TermSet): number[] {
   if (t.age) row.push(r.logAge);
   if (t.chains) row.push(r.logChains);
   if (t.chg) row.push(r.chg);
+  if (t.noise1) row.push(r.noise1);
+  if (t.noise2) row.push(r.noise2);
   return row;
 }
 
@@ -536,6 +544,59 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+/** FNV-1a 32-bit hash of an ASCII string (slugs are ASCII). */
+function fnv1a(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Placebo noise for one row: a seeded pseudo-random feature, centred on
+ * zero, fixed by the slug — the same value every build, no data behind
+ * it. Two tags give two independent placebos for the G1 control test.
+ */
+function placeboNoise(slug: string, tag: string): number {
+  return mulberry32(fnv1a(`${slug}|${tag}`))() - 0.5;
+}
+
+/**
+ * The kit starter's house model (radar-1), reimplemented from its stated
+ * formula — read, not run: implied = TVL x 0.25 x (1 + clamp(change_7d,
+ * -60, 120)/100 x 0.5) x (0.6 + min(age, 1095)/1095 x 0.4), unknown age
+ * 365 days. Its held-out miss is the G4 cover comparison.
+ */
+function starterPredict(r: FitRow): number {
+  const growth = clamp(r.chgRaw, -60, 120);
+  const growthMult = 1 + (growth / 100) * 0.5;
+  const age = r.ageDays ?? 365;
+  const maturity = 0.6 + (Math.min(Math.max(age, 0), 1095) / 1095) * 0.4;
+  return Math.max(1, Math.exp(r.logTvl) * 0.25 * growthMult * maturity);
+}
+
+/** Starter walk-forward miss: the same three newest-token cutoffs the */
+/** fitted model's walk-forward uses, so the cover compares like with like. */
+function starterWalkForward(
+  dated: FitRow[],
+): { fitted: number; cuts: [number, number][] } {
+  const cuts: [number, number][] = [];
+  let sum = 0;
+  for (const frac of [0.67, 0.75, 0.8]) {
+    const cut = Math.floor(dated.length * frac);
+    const test = dated.slice(cut);
+    const f = missFactor(
+      test.map((r) => starterPredict(r)),
+      test.map((r) => Math.exp(r.logMcap)),
+    );
+    cuts.push([round4(frac), round4(f)]);
+    sum += f;
+  }
+  return { fitted: sum / cuts.length, cuts };
+}
+
 function looMiss(rows: FitRow[], t: TermSet): number {
   const preds: number[] = [];
   const actuals: number[] = [];
@@ -621,8 +682,10 @@ function evaluateTerms(
   flatLoo: number;
   flatWf: number;
   wfCuts: [number, number, number][];
+  starterWf: number;
+  starterWfCuts: [number, number][];
 } {
-  const base: TermSet = { age: false, chains: false, chg: false, cat: false };
+  const base: TermSet = { age: false, chains: false, chg: false, cat: false, noise1: false, noise2: false };
   const baseLoo = looMiss(rows, base);
   const baseWfAll = walkForward(dated, base, ratiosDated);
   const flatLoo = flatLooMiss(rows, ratiosAll);
@@ -638,22 +701,22 @@ function evaluateTerms(
   const candidates: [string, TermSet, string][] = [
     [
       'logAge',
-      { age: true, chains: false, chg: false, cat: false },
+      { age: true, chains: false, chg: false, cat: false, noise1: false, noise2: false },
       'log(1 + age in days); unknown age takes the median dated age',
     ],
     [
       'logChains',
-      { age: false, chains: true, chg: false, cat: false },
+      { age: false, chains: true, chg: false, cat: false, noise1: false, noise2: false },
       'log(number of chains)',
     ],
     [
       'change7d',
-      { age: false, chains: false, chg: true, cat: false },
+      { age: false, chains: false, chg: true, cat: false, noise1: false, noise2: false },
       '7-day TVL change, clamped to [-50, +100] per cent',
     ],
     [
       'categoryShrunk',
-      { age: false, chains: false, chg: false, cat: true },
+      { age: false, chains: false, chg: false, cat: true, noise1: false, noise2: false },
       `per-category median residual, shrunk n/(n+${SHRINK_K}), capped +/-${SHRINK_CAP} in log space`,
     ],
   ];
@@ -671,6 +734,35 @@ function evaluateTerms(
       (base as Record<string, boolean>)[term === 'categoryShrunk' ? 'cat' : term === 'logAge' ? 'age' : term === 'logChains' ? 'chains' : 'chg'] = true;
     }
   }
+  // G1 placebo controls: two seeded noise features through the same
+  // both-splits gate. They carry no data, so they must fail — a pass
+  // would mean the gate itself is noise. Controls are diagnostic only:
+  // they are never added to the fitted model, whatever the numbers say.
+  // Their kept flag still reports the honest gate outcome.
+  const placebos: [string, TermSet, string][] = [
+    [
+      'placeboNoise#1',
+      { age: false, chains: false, chg: false, cat: false, noise1: true, noise2: false },
+      'control: seeded pseudo-random feature (mulberry32 over the slug hash, tag placebo1); no data behind it',
+    ],
+    [
+      'placeboNoise#2',
+      { age: false, chains: false, chg: false, cat: false, noise1: false, noise2: true },
+      'control: seeded pseudo-random feature (mulberry32 over the slug hash, tag placebo2); no data behind it',
+    ],
+  ];
+  for (const [term, t, note] of placebos) {
+    const loo = looMiss(rows, t);
+    const wf = walkForward(dated, t, ratiosDated).fitted;
+    results.push({
+      term,
+      loo: round4(loo),
+      wf: round4(wf),
+      kept: loo < baseLoo && wf < baseWfAll.fitted,
+      note,
+    });
+  }
+  const starter = starterWalkForward(dated);
   return {
     base,
     results,
@@ -679,6 +771,8 @@ function evaluateTerms(
     flatLoo,
     flatWf: baseWfAll.flat,
     wfCuts: baseWfAll.cuts,
+    starterWf: starter.fitted,
+    starterWfCuts: starter.cuts,
   };
 }
 
@@ -1386,6 +1480,11 @@ interface Built {
   verdictCounts: Record<Verdict, number>;
   stableFactor: number;
   nComparables: number;
+  starterWfMiss: number;
+  starterWfCuts: [number, number][];
+  ablation: { survived: string[]; removed: string[] };
+  quarantine: [string, number][];
+  conformal: { p25_75_nominal: number; p25_75_empirical: number; p10_90_nominal: number; p10_90_empirical: number };
   edgeFactors: { kind: string; factor: number; basis: string; reason: string }[];
 }
 
@@ -1422,6 +1521,10 @@ function scoreAll(snap: Snap, snapshotSha256: string): Built {
       logChains: Math.log(Math.max(1, p.chains.length)),
       chg: clamp(p.change_7d ?? 0, -50, 100) / 100,
       cat: p.category ?? 'Other',
+      ageDays: age,
+      chgRaw: p.change_7d ?? 0,
+      noise1: placeboNoise(p.slug, 'placebo1'),
+      noise2: placeboNoise(p.slug, 'placebo2'),
     };
   };
   const fitRows = clean.map(toFitRow);
@@ -1723,6 +1826,55 @@ function scoreAll(snap: Snap, snapshotSha256: string): Built {
     (r) => !catsWithData.has(r.category ?? 'Other'),
   ).length;
 
+  // G3 ablation tally: which pieces survive removal, re-scored on the
+  // same held-out splits. The size curve survives when it beats the flat
+  // multiple on both splits (the term table's own kept flag); the odds
+  // model survives when its walk-forward Brier beats the base rate.
+  // Every tested term that failed the gate is listed as removed.
+  const ablationSurvived: string[] = [];
+  const ablationRemoved: string[] = [];
+  if (terms.results[0]!.kept) ablationSurvived.push('size curve (logTVL)');
+  else ablationRemoved.push('size curve (logTVL)');
+  if (oddsWf.brier < oddsWf.baseBrier) ablationSurvived.push('odds model (age buckets)');
+  else ablationRemoved.push('odds model (age buckets)');
+  for (const t of terms.results) {
+    if (t.term === 'logTVL') continue;
+    if (t.kept) ablationSurvived.push(t.term);
+    else ablationRemoved.push(t.term);
+  }
+  const ablation = { survived: ablationSurvived, removed: ablationRemoved };
+
+  // G6 quarantine: every out-by-rule protocol under the named rule that
+  // holds it. The counts must sum to the ledger's out-by-rule group.
+  const quarantineMap = new Map<string, number>();
+  for (const p of snap.protocols) {
+    if (!recordsNoToken(p) || isCandidate(p)) continue;
+    const reason =
+      p.category === 'CEX'
+        ? 'CEX (exchange)'
+        : VERSIONED_NAME.test(p.name)
+          ? 'versioned product name'
+          : exclusionReason(p);
+    quarantineMap.set(reason, (quarantineMap.get(reason) ?? 0) + 1);
+  }
+  const quarantine: [string, number][] = [...quarantineMap.entries()].sort(
+    (a, b) => b[1] - a[1],
+  );
+  const quarantineSum = quarantine.reduce((s, [, n]) => s + n, 0);
+  if (quarantineSum !== outByRule) {
+    throw new Error(`quarantine counts ${quarantineSum} but the ledger holds ${outByRule} out by rule`);
+  }
+
+  // G5 conformal bands: the residual-quantile ranges as conformal-style
+  // intervals — nominal coverage against the empirical coverage the
+  // newest-quartile hold-out actually saw.
+  const conformal = {
+    p25_75_nominal: 0.5,
+    p25_75_empirical: rangeHonesty.p25_75,
+    p10_90_nominal: 0.8,
+    p10_90_empirical: rangeHonesty.p10_90,
+  };
+
   return {
     rows,
     live,
@@ -1755,6 +1907,11 @@ function scoreAll(snap: Snap, snapshotSha256: string): Built {
     verdictCounts,
     stableFactor: round4(stableFactor),
     nComparables: clean.length,
+    starterWfMiss: round4(terms.starterWf),
+    starterWfCuts: terms.starterWfCuts,
+    ablation,
+    quarantine,
+    conformal,
     edgeFactors: [
       {
         kind: 'stablecoin_adjacent',
@@ -1852,8 +2009,13 @@ function dataScript(
       residual_quantiles_log: built.residualQuantiles,
       range_honesty: built.rangeHonesty,
       auc: built.auc,
+      starter_held_out_miss: built.starterWfMiss,
+      starter_wf_cuts: built.starterWfCuts,
+      conformal: built.conformal,
     },
     termTable: built.termTable,
+    ablation: built.ablation,
+    quarantine: built.quarantine,
     bootstrapRanks: built.bootstrapRanks,
     odds: {
       baseRate: built.baseRate,
@@ -2036,5 +2198,6 @@ process.stdout.write(
     `token radar: AUC in-sample level ${built.auc.inLevel} / ratio ${built.auc.inRatio}, walk-forward level ${built.auc.wfLevel} / ratio ${built.auc.wfRatio} (n=${built.auc.wfN}, 90% CI ${built.auc.wfRatioCi[0]}-${built.auc.wfRatioCi[1]}), random level ${built.auc.randLevel} / ratio ${built.auc.randRatio} (n=${built.auc.randN}); odds walk-forward Brier ${built.oddsWfBrier.brier} (base ${built.oddsWfBrier.baseBrier}, n=${built.oddsWfBrier.n}); snapshot sha256 ${snapshotSha256.slice(0, 12)}\n` +
     `token radar: odds base rate ${built.baseRate}, Brier ${built.brierScore} (base ${built.baseBrier}); ledger ranked ${built.ledger.ranked} / priced ${built.ledger.tokenTradesPriced} / recorded-no-cap ${built.ledger.tokenRecordedNoCap} / out-by-rule ${built.ledger.outByRule} = ${built.ledger.total}\n` +
     `token radar: verdicts FARM ${built.verdictCounts.FARM}, MARGINAL ${built.verdictCounts.MARGINAL}, THIN ${built.verdictCounts.THIN}, SKIP ${built.verdictCounts.SKIP}; no-category-data rows ${built.noCategoryDataRows}\n` +
+    `token radar: starter walk-forward miss x${built.starterWfMiss}; placebos ${built.termTable.filter((t) => t.term.startsWith('placebo')).map((t) => `${t.term} LOO x${t.loo} WF x${t.wf} kept=${t.kept}`).join('; ')}; ablation survives ${built.ablation.survived.length} (${built.ablation.survived.join(', ')}) / removed ${built.ablation.removed.length}; quarantine ${built.quarantine.map(([r, n]) => `${r}: ${n}`).join(', ')}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );

@@ -1,13 +1,9 @@
-// Radar Senja dashboard (model radar-4). Reads window.RADAR (written beside
-// dashboard/ by main.ts) and renders the board, filters, sort, sliders,
-// export, scatter, evidence and ledger panels, and per-protocol detail.
-// No network: every number shown is in data.js. Farm steps are rendered
-// from the row data only — this file derives no farm plan of its own.
-// Row layout (see the header comment in data.js):
-// [rank, slug, name, catIdx, chain, tvl, change_7d, age, implied,
-//  valueIfLaunches, odds, p25, p75, p10, p90, verdict, net, netPerHour,
-//  catEffect, edgeFactor, bits] and, when the builder carries them,
-//  [21] farm_steps.
+// Radar Senja dashboard (model radar-4). Reads window.RADAR (data.js) and
+// renders the board, filters, sliders, export, scatter, evidence, ledger,
+// quarantine, compare and detail panels. No network: every number shown
+// is in data.js. Row layout: [rank, slug, name, catIdx, chain, tvl,
+// change_7d, age, implied, valueIf, odds, p25, p75, p10, p90, verdict,
+// net, netHr, catEffect, edgeFactor, bits, farmSteps].
 (function () {
   'use strict';
   var D = window.RADAR;
@@ -24,7 +20,7 @@
   var DEF_DEP = 100, DEF_HOLD = 30;
   var DEF_DROP = FA.airdrop_pool_share || 0.05;
   var VERDICT_ORDER = { FARM: 0, MARGINAL: 1, THIN: 2, SKIP: 3 };
-  var state = { q: '', cat: 'all', flag: 'all', verdict: 'all', wl: false, preOnly: true, tab: 'pre', sort: 'implied', dir: -1, sel: null, farm: false, dep: DEF_DEP, drop: DEF_DROP, hold: DEF_HOLD };
+  var state = { q: '', cat: 'all', flag: 'all', verdict: 'all', wl: false, preOnly: true, tab: 'pre', sort: 'implied', dir: -1, sel: null, farm: false, dep: DEF_DEP, drop: DEF_DROP, hold: DEF_HOLD, pins: [] };
 
   function usd(n) {
     if (n === null || n === undefined || !isFinite(n)) return 'n/a';
@@ -67,7 +63,7 @@
   var ROWS = (D.rows || []).map(rowOf);
   function bySlug(s) { for (var i = 0; i < ROWS.length; i++) if (ROWS[i].slug === s) return ROWS[i]; return null; }
 
-  // The fitted model, rerun in the page from the row's own figures:
+  // The fitted model, rerun in-page from the row's figures:
   // fitted = exp(intercept + slope * ln(TVL)) * catEffect,
   // value-if-launches = fitted * edgeFactor, implied = that * odds.
   function impliedOf(r) {
@@ -80,10 +76,8 @@
   // Mirrors main.ts capitalFor (TVL bands) — used only to scale the deposit
   // slider pro-rata against the plan's standard capital for the row.
   function capitalFor(tvl) { return tvl >= 5e9 ? 250 : tvl >= 1e9 ? 150 : tvl >= 1e8 ? 100 : 50; }
-  // Slider net. The model pays 7 gas transactions per plan; the gas cost
-  // is recovered from the row (model gross minus model net), so the sliders
-  // never need a gas table. Weekly actions and work hours scale with the
-  // hold horizon around the model's 30-day baseline.
+  // Slider net: gas is recovered from the row (gross minus net);
+  // weekly actions and hours scale with hold around the 30-day baseline.
   function costsOf(r) {
     var gross0 = r.implied * FA.airdrop_pool_share / FA.assumed_farmers;
     return { gross0: gross0, gas: (gross0 - r.net) / 7, cap: capitalFor(r.tvl) };
@@ -103,18 +97,16 @@
   }
 
   var FLAG_TEXT = {
-    4: 'Very young (under 90 days on record): TVL and age are untested.',
-    8: 'Running over 3 years with no token: full maturity, but the longer it runs without one, the more the question matters why there is no token yet.',
+    4: 'Under 90 days on record: TVL and age untested.',
+    8: 'Over 3 years with no token: the longer it runs without one, the more it matters why.',
     16: 'Age unrecorded — odds use the median dated age (' + M.unknown_age_days + ' days), not its real age.',
-    32: 'Seven-day growth outside [-50%, +100%] — the raw figure is shown.',
+    32: 'Seven-day growth outside [-50%, +100%].',
     64: 'No seven-day growth data.',
-    128: 'No token-bearing comparables in this category — the fitted curve carries no category effect.',
+    128: 'No token-bearing comparables in this category.',
     256: 'TVL concentrated on a single chain.'
   };
   var ADJ_BITS = { 1: 'stablecoin_adjacent', 2: 'no_token_by_design', 512: 'parent_token_trades', 1024: 'restaking_token_question' };
-  // Flags come from the row's bitmask. Adjustment kinds read their reason
-  // from the edgeFactors table in data.js — no chain or protocol name is
-  // special-cased here.
+  // Flags come from the row bitmask; adjustment reasons from edgeFactors.
   function flagNotes(r) {
     var out = [];
     [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024].forEach(function (b) {
@@ -272,15 +264,14 @@
     var formula = D.fittedFormula || '';
     $('formula').textContent = formula;
     $('evidence-formula').textContent = formula;
-    // Evidence strip: miss factors (geometric-mean ×, lower is better),
-    // Brier score against its base rate. Bootstrap ranges print as whole
-    // ranks when the ends agree, else as a P10–P90 span.
+    // Evidence strip: miss factors (geometric-mean x, lower is better),
+    // Brier vs base rate; bootstrap ranges print whole when ends agree.
     function rangeStr(r) {
       var f = function (v) { return String(Math.round(v * 10) / 10); };
       return r[1] === r[3] ? f(r[1]) : f(r[1]) + '–' + f(r[3]);
     }
     var stats = '';
-    if (FIT.held_out_miss !== undefined) stats += '<div><dt>Held-out miss</dt><dd>×' + FIT.held_out_miss.toFixed(2) + ' <small>vs flat ×' + FIT.flat_held_out_miss.toFixed(2) + '</small></dd></div>';
+    if (FIT.held_out_miss !== undefined) stats += '<div><dt>Held-out miss</dt><dd>×' + FIT.held_out_miss.toFixed(2) + ' <small>vs starter ×' + (FIT.starter_held_out_miss !== undefined ? FIT.starter_held_out_miss.toFixed(2) : '—') + ' · flat ×' + FIT.flat_held_out_miss.toFixed(2) + '</small></dd></div>';
     if (FIT.loo_miss !== undefined) stats += '<div><dt>LOO miss</dt><dd>×' + FIT.loo_miss.toFixed(2) + ' <small>vs flat ×' + FIT.flat_loo_miss.toFixed(2) + '</small></dd></div>';
     if (D.odds && D.odds.brierScore !== undefined) stats += '<div><dt>Brier score</dt><dd>' + D.odds.brierScore.toFixed(3) + ' <small>vs base ' + D.odds.baseBrier.toFixed(3) + '</small></dd></div>';
     if (FIT.auc) stats += '<div><dt>Held-out AUC</dt><dd>' + FIT.auc.wfRatio.toFixed(2) + ' <small>ratio, newest 25% (n=' + FIT.auc.wfN + '); in-sample ' + FIT.auc.inRatio.toFixed(2) + '</small></dd></div>';
@@ -291,8 +282,6 @@
     var L = ledger(), g = giants();
     if (L && L.ranked !== undefined && L.tokenTradesPriced !== undefined && L.tokenRecordedNoCap !== undefined && L.outByRule !== undefined) {
       $('ledger-sum').innerHTML = '<b>' + (L.total || 758) + '</b> <span class="eq">=</span> <b>' + L.ranked + '</b> ranked <span class="eq">+</span> <b>' + L.tokenTradesPriced + '</b> priced <span class="eq">+</span> <b>' + L.tokenRecordedNoCap + '</b> no-cap <span class="eq">+</span> <b>' + L.outByRule + '</b> out-by-rule';
-    } else {
-      $('ledger-sum').innerHTML = '<b>758</b> <span class="eq">=</span> <b>' + D.board_size + '</b> ranked <span class="eq">+</span> <b>' + D.live_size + '</b> live shown <span class="eq">+</span> <b>' + D.excluded_size + '</b> excluded <span class="eq">+</span> <b>' + (758 - D.board_size - D.live_size - D.excluded_size) + '</b> ungrouped';
     }
     $('ledger-giants').textContent = g ? 'Never ranked: ' + g.map(function (x) { return x.name; }).join(' · ') : '';
     // Model panel: comparables. The 4th element is the shrunk log
@@ -303,13 +292,19 @@
     }).join('');
     var usesCat = (D.termTable || []).some(function (t) { return t.term === 'categoryShrunk' && t.kept; });
     $('model-notes').textContent = (usesCat
-      ? D.fallback_rows + ' of ' + D.board_size + ' rows sit in a category with no token-bearing comparables, so the fitted curve carries no category effect for them; ' + D.category_rows + ' rows use their category\u2019s shrunk effect (median residual, shrunk n/(n+' + FIT.shrink_k + '), capped ±' + FIT.shrink_cap + ' in log space). '
-      : 'No row uses a category effect: the fitted curve is one size curve for every row — the category term was tested and rejected (it wins leave-one-out but loses walk-forward; see the term table). ' + D.fallback_rows + ' of ' + D.board_size + ' rows sit in a category with no token-bearing comparables at all. ')
-      + 'Category medians are over token-bearing protocols with mcap over 0 — a recorded mcap of 0 is missing data, not a zero value. Slider net assumes the farmer pool is split evenly and the share scales pro-rata with deposit; a single wallet\u2019s real share is far smaller — compare rows, not absolute dollars. At plan deposit, 5% drop and 30d hold the sliders reproduce the model\u2019s net exactly.';
+      ? D.category_rows + ' rows use their category\u2019s shrunk effect (see the term table); ' + D.fallback_rows + ' rows sit in a category with no token-bearing comparables, so the curve carries no category effect for them. '
+      : 'No row uses a category effect: one size curve for every row — the category term was tested and rejected (wins leave-one-out, loses walk-forward; see the term table). ' + D.fallback_rows + ' of ' + D.board_size + ' rows sit in a category with no token-bearing comparables at all. ')
+      + 'Category medians use token-bearing protocols with mcap over 0 (a recorded 0 is missing data). Slider net assumes the pool splits evenly; one wallet\u2019s real share is far smaller — compare rows, not dollars.';
     // Term table: LOO and walk-forward miss factors, kept or rejected.
     $('term-body').innerHTML = (D.termTable || []).map(function (t) {
       return '<tr><td>' + esc(t.term) + '</td><td class="num">×' + t.loo.toFixed(2) + '</td><td class="num">×' + t.wf.toFixed(2) + '</td><td>' + (t.kept ? 'kept' : 'rejected') + '</td><td>' + esc(t.note) + '</td></tr>';
     }).join('');
+    // G3 ablation, G5 conformal (numbers from data.js).
+    var ab = D.ablation || {};
+    var abAll = (ab.survived || []).concat(ab.removed || []);
+    $('ablation-text').textContent = 'Ablation (remove a piece, re-score held-out miss): ' + (ab.survived || []).length + ' of ' + abAll.length + ' survive — ' + (ab.survived || []).join('; ') + '. Removed: ' + (ab.removed || []).join(', ') + '.';
+    var cf = FIT.conformal || {};
+    $('conformal-text').textContent = 'P10–P90 is a conformal-style interval: on the newest 25% it covered ' + (cf.p10_90_empirical * 100).toFixed(1) + '% of realised caps (nominal ' + (cf.p10_90_nominal * 100).toFixed(0) + '%); P25–P75 covered ' + (cf.p25_75_empirical * 100).toFixed(1) + '% (nominal ' + (cf.p25_75_nominal * 100).toFixed(0) + '%) — the bands state their own coverage, shortfalls included.';
     // Bootstrap rank ranges for the top 10.
     $('rank-body').innerHTML = (D.bootstrapRanks || []).map(function (b) {
       var r = bySlug(b[0]);
@@ -321,38 +316,41 @@
     }).join('');
     // Evidence text: held-out + LOO miss, Brier, range honesty.
     var rh = FIT.range_honesty || {};
-    $('evidence-text').textContent = 'Held out: on protocols the model never saw, the fitted value misses by a factor of ×' + FIT.held_out_miss.toFixed(2) + ', against ×' + FIT.flat_held_out_miss.toFixed(2) + ' for a flat multiple; leave-one-out ×' + FIT.loo_miss.toFixed(2) + ' vs ×' + FIT.flat_loo_miss.toFixed(2) + '. The odds model scores Brier ' + D.odds.brierScore.toFixed(3) + ' against a base rate of ' + (D.odds.baseRate * 100).toFixed(1) + '% of dated protocols recording a token (base Brier ' + D.odds.baseBrier.toFixed(3) + '). Range honesty: ' + (rh.p25_75 * 100).toFixed(1) + '% of later-listed caps land inside the P25–P75 band the training residuals imply, ' + (rh.p10_90 * 100).toFixed(1) + '% inside P10–P90 — the range column is calibrated, not decoration.' + (FIT.auc ? ' AUC: the fitted value puts a top-quartile realised value first with probability ' + FIT.auc.inLevel.toFixed(2) + ' in-sample (ratio ' + FIT.auc.inRatio.toFixed(2) + '), but only ' + FIT.auc.wfLevel.toFixed(2) + ' on the newest 25% (ratio ' + FIT.auc.wfRatio.toFixed(2) + ', n=' + FIT.auc.wfN + ', 90% CI ' + FIT.auc.wfRatioCi[0].toFixed(2) + '–' + FIT.auc.wfRatioCi[1].toFixed(2) + ') — the size signal is real in-sample and weak on new launches; the board ranks on it anyway, with the ranges shown, because it is the best validated signal the snapshot holds.' : '');
+    $('evidence-text').textContent = 'Held out: on protocols the model never saw, the fitted value misses by a factor of ×' + FIT.held_out_miss.toFixed(2) + ', against ×' + FIT.flat_held_out_miss.toFixed(2) + ' for a flat multiple; leave-one-out ×' + FIT.loo_miss.toFixed(2) + ' vs ×' + FIT.flat_loo_miss.toFixed(2) + '. The odds model scores Brier ' + D.odds.brierScore.toFixed(3) + ' against a base rate of ' + (D.odds.baseRate * 100).toFixed(1) + '% of dated protocols recording a token (base Brier ' + D.odds.baseBrier.toFixed(3) + '). Range honesty: ' + (rh.p25_75 * 100).toFixed(1) + '% of later-listed caps land inside P25–P75, ' + (rh.p10_90 * 100).toFixed(1) + '% inside P10–P90 — the ranges are calibrated, not decoration.' + (FIT.auc ? ' AUC: a top-quartile realised value comes first with probability ' + FIT.auc.inLevel.toFixed(2) + ' in-sample (ratio ' + FIT.auc.inRatio.toFixed(2) + '), but only ' + FIT.auc.wfLevel.toFixed(2) + ' on the newest 25% (ratio ' + FIT.auc.wfRatio.toFixed(2) + ', n=' + FIT.auc.wfN + ', 90% CI ' + FIT.auc.wfRatioCi[0].toFixed(2) + '–' + FIT.auc.wfRatioCi[1].toFixed(2) + ') — real in-sample, weak on new launches; the board ranks on it anyway, the best validated signal the snapshot holds.' : '');
     // Ledger panel.
     var rows = [];
-    if (L && L.ranked !== undefined) {
-      rows.push(['Ranked pre-token', L.ranked, 'On the board above, scored by the fitted model.']);
-      rows.push(['Token trades, priced', L.tokenTradesPriced, 'A token already trades, so its market cap is a fact; the top 24 sit in the Live tab.']);
-      rows.push(['Token recorded, no cap', L.tokenRecordedNoCap, 'A token is on record but no market cap is — not priced, not ranked.']);
-      rows.push(['Out by rule', L.outByRule, 'Wrapped, staked, bridged, CEX or versioned products of tokens that already trade.']);
-    } else {
-      rows.push(['Ranked pre-token', D.board_size, 'On the board above, scored by the fitted model.']);
-      rows.push(['Token trades, priced', '—', 'Not grouped in this build\u2019s data.']);
-      rows.push(['Token recorded, no cap', '—', 'Not grouped in this build\u2019s data.']);
-      rows.push(['Out by rule', D.excluded_size + ' listed', 'The 92 below are listed with their reason; the rest of the group is not yet split out in this build\u2019s data.']);
+    if (L) {
+      rows.push(['Ranked pre-token', L.ranked, 'Scored by the fitted model.']);
+      rows.push(['Token trades, priced', L.tokenTradesPriced, 'A token already trades; the top 24 sit in the Live tab.']);
+      rows.push(['Token recorded, no cap', L.tokenRecordedNoCap, 'A token is on record but unpriced — not ranked.']);
+      rows.push(['Out by rule', L.outByRule, 'Wrapped, staked, bridged, CEX or versioned products.']);
     }
     $('ledger-body').innerHTML = rows.map(function (r) {
       return '<tr><td>' + esc(r[0]) + '</td><td class="num">' + (typeof r[1] === 'number' ? r[1] : esc(r[1])) + '</td><td>' + esc(r[2]) + '</td></tr>';
     }).join('');
     if (L && L.outByRule !== undefined) {
-      $('ledger-reasons').textContent = 'Out by rule, split: the ' + D.excluded_size + ' below are listed with the field that left each one out; the other ' + (L.outByRule - D.excluded_size) + ' are CEX or versioned pools, out by the same rules.';
+      $('ledger-reasons').textContent = 'Out by rule, split: the ' + D.excluded_size + ' below are listed with their reason; the other ' + (L.outByRule - D.excluded_size) + ' are CEX or versioned pools.';
     } else {
       $('ledger-reasons').textContent = '';
     }
     $('ledger-giants2').textContent = g ? 'Biggest never-ranked names: ' + g.map(function (x) { return x.name + (x.tvl ? ' (' + usd(x.tvl) + (x.reason ? ', ' + x.reason : '') + ')' : ''); }).join(' · ') + '.' : '';
-    $('ex-summary').textContent = D.excluded_size + ' pre-token protocols are not ranked as launch candidates — wrapped, staked or bridged products of tokens that already trade. ' + D.excluded_big + ' of them hold TVL at or above the $50M floor. Each is listed with the field that left it out, not deleted quietly.';
+    $('ex-summary').textContent = D.excluded_size + ' pre-token protocols are not ranked — wrapped, staked or bridged products of tokens that already trade. ' + D.excluded_big + ' of them hold TVL at or above the $50M floor. Each is listed with the field that left it out.';
     $('excluded-list').innerHTML = (D.excluded || []).map(function (e) {
       return '<li><b>' + esc(e[1]) + '</b> — ' + esc(e[2]) + '</li>';
     }).join('');
-    // Integrity strip: one checkable fact per clause, all from data.js.
+    // G6 quarantine counts.
+    $('quarantine-body').innerHTML = (D.quarantine || []).map(function (q) {
+      return '<tr><td>' + esc(q[0]) + '</td><td class="num">' + q[1] + '</td></tr>';
+    }).join('');
+    var qSum = (D.quarantine || []).reduce(function (s, q) { return s + q[1]; }, 0);
+    $('quarantine-sum').textContent = qSum + ' quarantined in all — the ledger\u2019s out-by-rule group. Watchlist rule: $50M TVL; ' + D.watchlist_size + ' on it, all ranked.';
+    // Integrity strip (one checkable fact per clause).
     var kept = (D.termTable || []).filter(function (t) { return t.kept; }).length;
+    var pl = (D.termTable || []).filter(function (t) { return t.term.indexOf('placebo') === 0; });
+    var plRej = pl.filter(function (t) { return !t.kept; }).length;
     var wfOdds = (D.odds && D.odds.wfBrier !== undefined) ? ', walk-forward ' + D.odds.wfBrier.toFixed(3) + ' vs base ' + D.odds.wfBaseBrier.toFixed(3) + ' (n=' + D.odds.wfN + ')' : '';
     var aucTxt = FIT.auc ? 'held-out AUC ratio ' + FIT.auc.wfRatio.toFixed(2) + ' (in-sample ' + FIT.auc.inRatio.toFixed(2) + ', n=' + FIT.auc.wfN + ')' : 'no AUC in this build';
-    $('integrity-strip').textContent = 'Snapshot ' + (D.as_of || '') + ' · sha256 ' + (D.snapshot_sha256 || '').slice(0, 12) + '… · ' + (L ? L.total : 758) + ' protocols, one group each · ' + kept + ' of ' + (D.termTable || []).length + ' tested terms kept (leave-one-out + walk-forward, both) · odds Brier ' + D.odds.brierScore.toFixed(3) + ' vs base ' + D.odds.baseBrier.toFixed(3) + wfOdds + ' · range honesty P25–P75 ' + (rh.p25_75 * 100).toFixed(1) + '%, P10–P90 ' + (rh.p10_90 * 100).toFixed(1) + '% · ' + aucTxt + '.';
+    $('integrity-strip').textContent = 'Snapshot ' + (D.as_of || '') + ' · sha256 ' + (D.snapshot_sha256 || '').slice(0, 12) + '… · ' + (L ? L.total : 758) + ' protocols, one group each · ' + kept + ' of ' + (D.termTable || []).length + ' tested terms kept (leave-one-out + walk-forward, both) · placebos rejected ' + plRej + '/' + pl.length + ' · odds Brier ' + D.odds.brierScore.toFixed(3) + ' vs base ' + D.odds.baseBrier.toFixed(3) + wfOdds + ' · range honesty P25–P75 ' + (rh.p25_75 * 100).toFixed(1) + '%, P10–P90 ' + (rh.p10_90 * 100).toFixed(1) + '% · ' + aucTxt + '. One model file (data.js): the page recomputes every row — see the check line above the board.';
     renderScatter();
     renderIntegrity();
   }
@@ -376,8 +374,7 @@
       s += '<line x1="' + X(x0).toFixed(1) + '" y1="' + Y(gy).toFixed(1) + '" x2="' + X(x1).toFixed(1) + '" y2="' + Y(gy).toFixed(1) + '" stroke="#2C3A5C" stroke-width="1"/>';
       s += '<text x="' + (PL - 8) + '" y="' + (Y(gy) + 4).toFixed(1) + '" fill="#9DABC4" font-size="11" text-anchor="end">$10^' + gy + '</text>';
     }
-    // Fitted size curve in log10 space: log10(mcap) = intercept/ln10 +
-    // slope * log10(TVL). Category effects scatter rows around the line.
+    // Fitted size curve in log10 space (intercept/ln10 + slope * log10 TVL).
     var slope = FIT.slope, icept = FIT.intercept / Math.LN10;
     var ly0 = icept + slope * x0, ly1 = icept + slope * x1;
     s += '<line x1="' + X(x0).toFixed(1) + '" y1="' + Y(clamp(ly0, y0, y1)).toFixed(1) + '" x2="' + X(x1).toFixed(1) + '" y2="' + Y(clamp(ly1, y0, y1)).toFixed(1) + '" stroke="#FFB224" stroke-width="2"/>';
@@ -385,7 +382,7 @@
       if (p.live) s += '<circle cx="' + X(p.x).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="4.5" fill="none" stroke="#6EC6E8" stroke-width="1.6"/>';
       else s += '<circle cx="' + X(p.x).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="2.6" fill="#FFB224" opacity="0.75"/>';
     });
-    s += '<text x="' + (PL + 4) + '" y="' + (PT + 12) + '" fill="#9DABC4" font-size="11">log market value (USD) vs log TVL (USD) — amber line: fitted size curve</text>';
+    s += '<text x="' + (PL + 4) + '" y="' + (PT + 12) + '" fill="#9DABC4" font-size="11">log value vs log TVL — amber line: fitted curve</text>';
     $('scatter').innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="presentation">' + s + '</svg>';
   }
   function renderIntegrity() {
@@ -433,7 +430,30 @@
     $('model-panel').hidden = state.tab !== 'pre';
     $('ledger-panel').hidden = state.tab !== 'pre';
     $('scatter-panel').hidden = state.tab !== 'pre';
+    $('quarantine-panel').hidden = state.tab !== 'pre';
+    $('integrity-panel').hidden = state.tab !== 'pre';
     if (state.tab === 'pre') renderBoard(); else renderLive();
+    renderCompare();
+  }
+  // G8: pinned-row compare.
+  function renderCompare() {
+    var panel = $('compare-panel');
+    if (state.tab !== 'pre' || !state.pins.length) { panel.hidden = true; return; }
+    panel.hidden = false;
+    $('compare-body').innerHTML = state.pins.map(function (s) {
+      var r = bySlug(s);
+      if (!r) return '';
+      var n = netOf(r);
+      return '<tr><td class="num">' + r.rank + '</td><td>' + esc(r.name) + '</td><td class="num">' + usd(r.implied) + '</td><td class="num">' + pct1(r.odds) + '</td><td>' + (r.verdict || '—') + '</td><td class="num">' + fmtRate(n.perHour) + '</td><td><button class="button" type="button" data-unpin="' + esc(r.slug) + '">Unpin</button></td></tr>';
+    }).join('');
+  }
+  function togglePin(slug) {
+    var i = state.pins.indexOf(slug);
+    if (i >= 0) state.pins.splice(i, 1);
+    else state.pins.push(slug);
+    renderCompare();
+    var b = $('detail-pin');
+    if (b) b.textContent = state.pins.indexOf(slug) >= 0 ? 'Pinned — unpin' : 'Pin to compare';
   }
   function render() { renderTabs(); }
 
@@ -462,12 +482,25 @@
     var rankRange = br ? (br[1] === br[3] ? String(br[1]) : br[1] + '–' + br[3]) + ' (200 refits)' : null;
     var eq = '<div class="equation">' +
       '<div><span>TVL</span><b class="num">' + usd(r.tvl) + '</b></div>' +
-      '<div><span>Fitted curve value (log curve \u00d7 category effect \u00d7' + r.catEffect.toFixed(3) + ')</span><b class="num">' + usd(fitted) + '</b></div>' +
+      '<div><span>Fitted curve value</span><b class="num">' + usd(fitted) + '</b></div>' +
       '<div><span>Edge-case adjustment' + (kinds.length ? ' (' + kinds.join(', ') + ')' : '') + '</span><b class="num">\u00d7' + r.edgeFactor.toFixed(4) + '</b></div>' +
       '<div><span>Value if it launches</span><b class="num">' + usd(r.valueIf) + '</b></div>' +
       '<div><span>Token odds' + (bucket ? ' (age ' + (r.age === null || r.age === undefined ? 'unknown' : r.age + 'd') + ' band, n=' + bucket[2] + ')' : '') + '</span><b class="num">' + pct1(r.odds) + '</b></div>' +
       '<div><span>Implied value</span><b class="num">' + usd(r.implied) + '</b></div></div>' +
-      '<p class="sub">Model ' + D.model_version + ': fitted curve \u00d7 edge adjustment \u00d7 odds. The page recomputes this row as ' + usd(again) + (okRe ? ', the same number board.json carries (within 0.1% rounding).' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.</p>';
+      '<p class="sub">Model ' + D.model_version + ': curve × edge × odds. The page recomputes this row as ' + usd(again) + (okRe ? ', the same number board.json carries (within 0.1% rounding).' : ', which differs from the board: the data would be stale.') + ' Not a price.</p>';
+    // G2: what moves the value — the multiplicative chain in log-points.
+    var curveNoCat = (fitted || 0) / (r.catEffect || 1);
+    var attSteps = [
+      ['Size curve from TVL', null, curveNoCat],
+      ['Category effect ×' + (r.catEffect || 1).toFixed(3), Math.log(r.catEffect || 1), fitted || 0],
+      ['Edge adjustment ×' + (r.edgeFactor || 1).toFixed(3), Math.log(r.edgeFactor || 1), r.valueIf],
+      ['Token odds ×' + (r.odds || 1).toFixed(3), Math.log(r.odds || 1), r.implied],
+    ];
+    var attBig = null;
+    attSteps.forEach(function (s) { if (s[1] !== null && (!attBig || Math.abs(s[1]) > Math.abs(attBig[1]))) attBig = s; });
+    var att = '<section><h3>What moves the value</h3><p class="sub">' + attSteps.map(function (s) {
+      return s[0] + (s[1] === null ? ' ' + usd(s[2]) : ' (' + (s[1] >= 0 ? '+' : '') + s[1].toFixed(2) + ' log) → ' + usd(s[2]));
+    }).join(' · ') + '. Largest single move: ' + (attBig ? attBig[0] + ' (' + (attBig[1] >= 0 ? '+' : '') + attBig[1].toFixed(2) + ' log-points)' : 'none — every step is ×1.00') + '. The steps multiply to the implied value.</p></section>';
     var stepsHtml;
     if (r.steps && r.steps.length) {
       stepsHtml = '<ol class="steps">' + r.steps.map(function (s) {
@@ -480,27 +513,32 @@
     var kv = '<div class="kv">' +
       '<div><span>TVL</span><b class="num">' + usd(r.tvl) + '</b></div>' +
       '<div><span>7-day growth</span><b class="num">' + pct(r.chg) + '</b></div>' +
-      '<div><span>Age with no token</span><b class="num">' + ageFmt(r.age) + '</b></div>' +
+      '<div><span>Age</span><b class="num">' + ageFmt(r.age) + '</b></div>' +
       '<div><span>Value if it launches</span><b class="num">' + usd(r.valueIf) + '</b></div>' +
       '<div><span>P25–P75 range</span><b class="num">' + usd(r.p25) + ' – ' + usd(r.p75) + '</b></div>' +
       '<div><span>P10–P90 range</span><b class="num">' + usd(r.p10) + ' – ' + usd(r.p90) + '</b></div>' +
       '<div><span>Token odds</span><b class="num">' + pct1(r.odds) + '</b></div>' +
       '<div><span>Verdict</span><b>' + (r.verdict || '—') + '</b></div>' +
-      (rankRange ? '<div><span>Bootstrap rank range</span><b class="num">' + esc(rankRange) + '</b></div>' : '') +
-      '<div><span>Model net (board.json)</span><b class="num">' + usdSigned(r.net) + ' · ' + fmtRate(r.netHr) + '</b></div>' +
+      (rankRange ? '<div><span>Rank range</span><b class="num">' + esc(rankRange) + '</b></div>' : '') +
+      '<div><span>Model net</span><b class="num">' + usdSigned(r.net) + ' · ' + fmtRate(r.netHr) + '</b></div>' +
       '</div>';
     dlg.innerHTML =
       '<div class="detail-head"><div><span class="brand-name">Rank ' + r.rank + ' of ' + D.board_size + '</span>' +
       '<h2 id="detail-title">' + esc(r.name) + '</h2>' +
       '<p class="sub">' + esc(r.cat) + ' \u00b7 ' + esc(r.chain || 'an unnamed chain') + '</p>' +
       '<p>' + badge(r) + '<span class="sub">records no token</span></p></div>' +
-      '<button class="button" type="button" id="detail-close" aria-label="Close details">Close</button></div>' +
+      '<button class="button" type="button" id="detail-pin">Pin to compare</button><button class="button" type="button" id="detail-close" aria-label="Close details">Close</button></div>' +
       '<section><h3>Implied value</h3><div class="big">' + usd(r.implied) + '</div>' + kv + '</section>' +
-      '<section><h3>Model breakdown</h3>' + eq + '</section>' +
+      '<section><h3>Model breakdown</h3>' + eq + '</section>' + att +
       (comp ? '<section><h3>Comparables — ' + esc(r.cat) + '</h3><p class="sub">Median mcap/TVL ' + comp[2].toFixed(4) + ' over ' + comp[1] + ' token-bearing protocols; shrunk log category effect ' + (comp[3] === null || comp[3] === undefined ? '— none' : (comp[3] >= 0 ? '+' : '') + comp[3].toFixed(2)) + '.' + (comp[4] != null ? ' p25 ' + comp[4].toFixed(4) + ', p75 ' + comp[5].toFixed(4) + '.' : '') + '</p></section>' : '') +
       '<section id="farm-plan"><h3>Farm plan</h3>' + stepsHtml +
-      '<p class="sub">At your slider settings (deposit $' + state.dep + ', drop ' + (state.drop * 100).toFixed(1).replace(/\.0$/, '') + '%, hold ' + state.hold + 'd): net ' + usdSigned(n.net) + ', ' + fmtRate(n.perHour) + '. Model net (board.json): ' + usdSigned(r.net) + ', ' + fmtRate(r.netHr) + ' at plan deposit $' + capitalFor(r.tvl) + ', 5% drop, 30d hold.</p></section>' + notes;
+      '<p class="sub">At your sliders (deposit $' + state.dep + ', drop ' + (state.drop * 100).toFixed(1).replace(/\.0$/, '') + '%, hold ' + state.hold + 'd): net ' + usdSigned(n.net) + ', ' + fmtRate(n.perHour) + '. Model net: ' + usdSigned(r.net) + ', ' + fmtRate(r.netHr) + ' at plan settings.</p></section>' + notes;
     $('detail-close').addEventListener('click', function () { dlg.close(); });
+    var pinBtn = $('detail-pin');
+    if (pinBtn) {
+      pinBtn.textContent = state.pins.indexOf(slug) >= 0 ? 'Pinned — unpin' : 'Pin to compare';
+      pinBtn.addEventListener('click', function () { togglePin(slug); });
+    }
     if (typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
     else dlg.setAttribute('open', '');
     if (state.farm) {
@@ -559,8 +597,7 @@
     $('hold-out').textContent = state.hold + 'd';
   }
   syncSliders();
-  // One delegated listener on #board-body replaces ~394 per-row listeners;
-  // the row comes from event.target.closest('tr'), via its data-slug.
+  // Delegated row clicks: one listener, not one per row.
   var tb = $('board-body');
   tb.addEventListener('click', function (e) {
     var tr = e.target && e.target.closest ? e.target.closest('tr') : null;
@@ -570,6 +607,10 @@
     if (e.key !== 'Enter' && e.key !== ' ') return;
     var tr = e.target && e.target.closest ? e.target.closest('tr') : null;
     if (tr) { e.preventDefault(); openDetail(tr.getAttribute('data-slug')); }
+  });
+  $('compare-body').addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-unpin]') : null;
+    if (b) togglePin(b.getAttribute('data-unpin'));
   });
   var qTimer = null;
   q.addEventListener('input', function () {
@@ -597,6 +638,11 @@
   hold.addEventListener('input', function () { state.hold = parseInt(hold.value, 10); syncSliders(); writeHash(); renderBoard(); });
   $('exp-csv').addEventListener('click', doCsv);
   $('exp-json').addEventListener('click', doJson);
+  // G8 live self-check: re-runs the integrity checks on demand.
+  $('self-check').addEventListener('click', function () {
+    renderIntegrity();
+    $('self-check-out').textContent = 'Checked ' + new Date().toLocaleTimeString('en-GB') + ' — result in the line above.';
+  });
   Array.prototype.forEach.call(document.querySelectorAll('#board-table th button'), function (b) {
     b.addEventListener('click', function () {
       var k = b.getAttribute('data-sort');
